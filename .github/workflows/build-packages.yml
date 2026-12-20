@@ -120,10 +120,14 @@ jobs:
           rm -rf "$GITHUB_WORKSPACE/.ci-dist"
           mkdir -p "$GITHUB_WORKSPACE/.ci-dist"
           chmod 777 "$GITHUB_WORKSPACE/.ci-dist"
+          # SDK 版本固定在已发布版本。openwrt-*/SNAPSHOT 在重建期间会出现
+          # sha256sums 与 .asc 不同步、归档地址短暂不可用；SDK 镜像的 setup.sh
+          # 会直接卡在下载/验签阶段，与应用编译无关。
           docker run --rm \
             -e ZXIPV6WRY_PREBUILT="$GITHUB_WORKSPACE/.ci-data/ipv6wry.db" \
             -e CDN_PREBUILT="$GITHUB_WORKSPACE/.ci-data/cdn.txt" \
             -e APPDFI_BUILD="$(echo "$GITHUB_SHA" | cut -c1-7)" \
+            -e VERSION_PATH="releases/${{ matrix.sdk == 'openwrt-24.10' && '24.10.6' || '25.12.2' }}" \
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
             -w /builder \
             "ghcr.io/openwrt/sdk:${{ matrix.arch }}-${{ matrix.sdk }}" \
