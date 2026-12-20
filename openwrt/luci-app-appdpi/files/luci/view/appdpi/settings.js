@@ -77,7 +77,7 @@ const ENGINE = [
 	[ 'main', 'idle', '0', _('How long an idle connection stays in the flow table, in seconds. Leave 0 (recommended) for per-protocol values: TCP 1200, UDP 200. A number here applies to both protocols.'), true ],
 	[ 'main', 'total_max', '200', _('Maximum rows on each traffic detail total table. Sorted by recent activity; default 200, allowed 1-1000. This is a display limit, not the fact-store capacity.'), true ],
 	[ 'main', 'detail_max', '32', _('Maximum rows in each popup sub-table of the traffic detail page. Default 32, allowed 1-1000; the popup still reports the total number of matching rows.'), true ],
-	[ 'main', 'fact_cap', '4096', _('Fact-store capacity: how many recent flow relationships are retained for popup history. Default 4096, allowed 256-65536. This is separate from the display limits above and only affects traffic-detail popups.'), true ],
+	[ 'main', 'fact_cap', '4096', _('Fact-store capacity: how many recent flow relationships are retained for popup history and device-page domain-library app rows. Default 4096, allowed 256-65536. This is separate from the display limits above.'), true ],
 	[ 'main', 'report', '5', _('How often the engine updates its statistics, in seconds. Default 5. The pages show whatever was written last, so a larger value makes the numbers lag behind; a smaller value is more current but costs more CPU.'), true ],
 ];
 

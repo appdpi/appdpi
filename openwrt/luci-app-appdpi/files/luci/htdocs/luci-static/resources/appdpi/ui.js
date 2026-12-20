@@ -3436,8 +3436,7 @@ function urlTrafficFor(doc, live, libDomain) {
 	return out;
 }
 
-/* 流量详情的域名清单：累计域名表的设备数直接取 devs；URL 库里只有本次
- * 识别到、但还没有进入 domains 段的域名按旧快照补上，避免页面突然少行。 */
+/* 流量详情的区域/归属清单：直接取引擎累计的 traffic_regions / traffic_isps。 */
 function trafficGroupItems(doc, kind) {
 	const sec = kind === 'isp'
 		? (doc && doc.traffic_isps)

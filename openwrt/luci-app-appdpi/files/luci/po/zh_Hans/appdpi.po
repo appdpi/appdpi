@@ -2453,8 +2453,8 @@ msgstr "流量详情每张总表最多显示多少行。按最近活动排序，
 msgid "Maximum rows in each popup sub-table of the traffic detail page. Default 32, allowed 1-1000; the popup still reports the total number of matching rows."
 msgstr "流量详情每个弹窗子表最多显示多少行。默认 32，范围 1–1000；弹窗仍会报告命中的总行数。"
 
-msgid "Fact-store capacity: how many recent flow relationships are retained for popup history. Default 4096, allowed 256-65536. This is separate from the display limits above and only affects traffic-detail popups."
-msgstr "事实集容量：为弹窗历史保留多少条最近流关系。默认 4096，范围 256–65536。它与上面的显示上限分开，只影响流量详情弹窗。"
+msgid "Fact-store capacity: how many recent flow relationships are retained for popup history and device-page domain-library app rows. Default 4096, allowed 256-65536. This is separate from the display limits above."
+msgstr "事实集容量：为弹窗历史与设备页域名库应用行保留多少条最近流关系。默认 4096，范围 256–65536。它与上面的显示上限分开。"
 
 msgid "Traffic Detail Total Rows"
 msgstr "流量详情总表行数"

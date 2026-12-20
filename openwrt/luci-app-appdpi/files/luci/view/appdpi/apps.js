@@ -221,7 +221,7 @@ function categoryNodeStyle(depth) {
 const CATEGORY_SUMMARY_STYLE = 'cursor:pointer; font-weight:600; padding:.35em 0;'
                              + ' outline:none';
 
-/* 弹窗里的表格：与应用弹窗（ui.js 的 appDetailModal）同一套写法——
+/* 弹窗里的表格：与事实弹窗同一套写法——
  * 一次性快照，不分页，保留列排序与横向滚动。opts.num 指定哪几列是数字，
  * 挂上 appdpi-num 才不会被窄列折断。 */
 function detailTable(heads, list, cells, opts) {
