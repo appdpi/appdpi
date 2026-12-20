@@ -46,8 +46,6 @@ endif
 include $(INCLUDE_DIR)/package.mk
 
 define Build/Compile
-	$(STAGING_DIR_HOSTPKG)/bin/po2lmo $(CURDIR)/files/luci/po/zh_Hans/appdpi.po \
-		$(PKG_BUILD_DIR)/appdpi.zh-cn.lmo
 endef
 
 define Package/luci-app-appdpi
@@ -105,26 +103,3 @@ exit 0
 endef
 
 $(eval $(call BuildPackage,luci-app-appdpi))
-
-define Package/luci-i18n-appdpi-zh-cn
-  SECTION:=luci
-  CATEGORY:=LuCI
-  SUBMENU:=31. Translations
-  TITLE:=Chinese (Simplified) translation for appdpi
-  URL:=https://github.com/appdpi/appdpi
-  DEPENDS:=+luci-app-appdpi
-  PKGARCH:=all
-endef
-
-define Package/luci-i18n-appdpi-zh-cn/description
-appdpi 控制面板的简体中文翻译。
- 主包界面默认英文，装了这个包才显示中文。
-endef
-
-define Package/luci-i18n-appdpi-zh-cn/install
-	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/i18n
-	$(INSTALL_DATA) $(PKG_BUILD_DIR)/appdpi.zh-cn.lmo \
-		$(1)/usr/lib/lua/luci/i18n/appdpi.zh-cn.lmo
-endef
-
-$(eval $(call BuildPackage,luci-i18n-appdpi-zh-cn))
