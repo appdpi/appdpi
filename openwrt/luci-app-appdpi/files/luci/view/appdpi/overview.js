@@ -252,12 +252,11 @@ return view.extend({
 
 	summary(doc) {
 		const devs = doc.devices || [];
-		/* 「识别应用数」要数**全部**有流量的应用。apps 段被 --top 截断，
-		 * app_detail 段覆盖全部应用——两段取大的那个，应用数才不会在应用
-		 * 多的网络里少一半。 */
-		const apps = (doc.apps || []).length >= (doc.app_detail || []).length
-			? (doc.apps || [])
-			: (doc.app_detail || []);
+		/* 「识别应用数」要数全部有流量的应用。traffic_counts 是累计总表
+		 * 的完整行数；旧引擎仍回退到 apps/app_detail 的较大者。 */
+		const appCount = (doc.traffic_counts && doc.traffic_counts.apps != null)
+			? Number(doc.traffic_counts.apps) || 0
+			: Math.max((doc.apps || []).length, (doc.app_detail || []).length);
 		let conns = 0, up = 0, down = 0, upRate = 0, downRate = 0;
 		devs.forEach(function(d) {
 			/* 「活动连接」只算在线设备的：离线设备的连接数虽然会随时间
@@ -292,7 +291,7 @@ return view.extend({
 				 * 共用 aui.isOnline。 */
 				item(_('Online Devices'), String(aui.onlineDevices(doc).length)),
 				item(_('Active Connections'), String(conns)),
-				item(_('Detected Applications'), String(apps.length)),
+				item(_('Detected Applications'), String(appCount)),
 				/* 速率紧跟应用数：前三项是"现在什么样"，后两项是"到现在
 				 * 一共用了多少"，中间插两个瞬时值才对得上读者的顺序 */
 				item(_('Download Rate'), aui.fmtRate(downRate)),
@@ -488,16 +487,15 @@ return view.extend({
 			])
 		]);
 
-		/* 规则库应用与域名库条目在这里已经合并过（同名只留一行，见
-		 * aui.appUrlItems）。两类条目都渲染成同一种链接：样式一致、都能点；
-		 * 点开走同一个详情弹窗（合并行把两边的设备/域名/对端放在一起）。 */
-		const items = aui.appUrlItems(doc);
+		/* 新快照用 trafficAppItems（累计应用 + 域名库同名合并），旧快照回退
+		 * appUrlItems。两类条目都渲染成同一种链接，点开都用事实集弹窗。 */
+		const items = (doc.traffic_apps ? aui.trafficAppItems(doc) : aui.appUrlItems(doc));
 		const rows = items.map(function(it) {
 			const open = function() {
 				if (it.app_id)
-					return aui.openAppDetail(doc, it.app_id,
+					return aui.trafficAppDetailModal(doc, it.app_id,
 						it.url_name || (it.url && it.url.name));
-				return aui.openUrlName(doc, it.url_name || it.label);
+				return aui.trafficUrlDetailModal(doc, it.url_name || it.label);
 			};
 			return [
 				cell(aui.urlAppCell(it.label, null, open)),
@@ -535,16 +533,19 @@ return view.extend({
 			])
 		]);
 
-		const domDevs = aui.domainDevices(doc);
-		const rows = (doc.domains || []).map(function(d) {
+		const domList = doc.traffic_domains
+			? aui.trafficDomainItems(doc) : (doc.domains || []);
+		const domDevs = doc.traffic_domains ? null : aui.domainDevices(doc);
+		const rows = domList.map(function(d) {
 			return [
-				cell(aui.domainCell(doc, d.domain)),
+				cell(aui.trafficDomainCell(doc, d.domain)),
 				cell(d.url_name
 					? aui.urlAppCell(d.url_name, '', function() {
-						return aui.openUrlName(doc, d.url_name);
+						return aui.trafficUrlDetailModal(doc, d.url_name);
 					  })
-					: aui.appCell(doc, aui.buildAppNames(doc), d.app_id)),
-				aui.num(String(domDevs[d.domain] || 0)),
+					: aui.trafficAppCell(doc, aui.buildAppNames(doc), d.app_id)),
+				aui.num(String(d.devs != null ? d.devs
+					: ((domDevs && domDevs[d.domain]) || 0))),
 				aui.num(String(d.hits != null ? d.hits : 0)),
 				aui.num(aui.fmtBytes(d.bytes), d.bytes),
 				/* 域名表的 last 引擎还没输出（另一条分支在加）：没有就显示
@@ -580,13 +581,14 @@ return view.extend({
 			])
 		]);
 
-		const rows = (doc.peers || []).map(function(p) {
+		const peers = doc.traffic_peers ? aui.trafficPeerItems(doc) : (doc.peers || []);
+		const rows = peers.map(function(p) {
 			return [
 				cell(aui.deviceLink(p.dev)),
-				cell(aui.peerCell(doc, p.peer)),
+				cell(aui.trafficPeerCell(doc, p.peer)),
 				/* 窄列里"腾讯"会被拆成上下两行，应用列表头也会竖排 */
 				cell(E('span', { 'style': 'white-space:nowrap' }, [
-					aui.appCell(doc, names, p.app_id) ])),
+					aui.trafficAppCell(doc, names, p.app_id) ])),
 				aui.num(String(p.conns != null ? p.conns : (p.flows != null ? p.flows : 0))),
 				aui.num(aui.fmtBytes(p.in_bytes), p.in_bytes),
 				aui.num(aui.fmtBytes(p.out_bytes), p.out_bytes),

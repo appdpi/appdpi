@@ -34,8 +34,8 @@ const TAB_APPS = [ 'apps', _('Application Library') ];
 const TAB_DOMAIN = [ 'domain', _('Domain Library') ];
 const TAB_CUSTOM = [ 'custom', _('Custom Signatures') ];
 
-/* 点开一个应用要的是"谁在用、访问了哪"，这些只在 status.json 的 app_detail
- * 节里。这一页本来不读状态文档（应用列表是静态的），所以点的时候再读一次：
+/* 点开一个应用要的是"谁在用、访问了哪"。这些从事实集按 flow_id 聚合；
+ * 这一页本来不读状态文档（应用列表是静态的），所以点的时候再读一次：
  * 打开页面不做无用的 IO，点谁读谁。
  */
 function openAppDetail(appId) {
@@ -48,7 +48,7 @@ function openAppDetail(appId) {
 			]), 'warning');
 			return;
 		}
-		aui.appDetailModal(doc, appId);
+		aui.trafficAppDetailModal(doc, appId);
 	});
 }
 
