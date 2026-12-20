@@ -41,7 +41,7 @@ make
 
 ### 1. 在 GitHub Action 里手动编译
 
-通过 GitHub Actions 手动触发工作流，选择目标架构、SDK 版本以及是否发布 Release，构建引擎、LuCI 面板、规则库和可选数据包。详见 [docs/openwrt-action.md](docs/openwrt-action.md)。
+通过 GitHub Actions 手动触发工作流，选择目标平台、SDK 版本以及是否发布 Release，构建引擎、LuCI 面板、规则库和可选数据包。详见 [docs/openwrt-action.md](docs/openwrt-action.md)。
 
 ### 2. 软件包与依赖
 

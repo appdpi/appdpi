@@ -43,9 +43,9 @@ echo "==> 导出应用清单"
 # 面板的「应用树」页读这份文件，不明文解析 300 KB 的 rulepack
 python3 "$ROOT/tools/export_apps.py" \
     --rulepack "$ROOT/rules/appdpi.rulepack" \
-    --out "$ROOT/openwrt/appdpi/files/apps.json"
-grep -qx 'openwrt/appdpi/files/apps.json' "$ROOT/.gitignore" 2>/dev/null || \
-    echo 'openwrt/appdpi/files/apps.json' >> "$ROOT/.gitignore"
+    --out "$ROOT/openwrt/luci-app-appdpi/files/apps.json"
+grep -qx 'openwrt/luci-app-appdpi/files/apps.json' "$ROOT/.gitignore" 2>/dev/null || \
+    echo 'openwrt/luci-app-appdpi/files/apps.json' >> "$ROOT/.gitignore"
 
 echo "==> 挂载包定义"
 rm -rf "$SDK/package/appdpi"
@@ -69,6 +69,7 @@ echo "==> 准备依赖"
 # 幂等：每次都追加会让 .config 越滚越长，defconfig 也要多跑一遍
 grep -qx 'CONFIG_PACKAGE_libpcap=y' .config || echo 'CONFIG_PACKAGE_libpcap=y' >> .config
 grep -qx 'CONFIG_PACKAGE_zlib=y' .config || echo 'CONFIG_PACKAGE_zlib=y' >> .config
+grep -qx 'CONFIG_PACKAGE_luci-base=y' .config || echo 'CONFIG_PACKAGE_luci-base=y' >> .config
 # defconfig 只在没有 .config 时跑；它每次要重新解析全部包的依赖，几秒钟
 [ -f .config ] || touch .config
 make defconfig >/dev/null
@@ -89,6 +90,28 @@ make package/appdpi/appdpi/compile -j"$(nproc)" V=w \
         "$SDKDIR/build-$VER.log" | tail -20 >&2
     exit 1
 }
+
+# 面板与翻译是通用包，已从核心 Makefile 拆到 openwrt/luci-app-appdpi/。
+# luci-i18n 的 Build/Compile 需要 luci-base 提供的 host 工具 po2lmo。
+echo "==> 编译面板与中文语言包"
+make package/feeds/luci/luci-base/compile -j"$(nproc)" V=w \
+     >> "$SDKDIR/build-$VER.log" 2>&1 || {
+    echo "luci-base 编译失败，日志尾部：" >&2
+    grep -vE 'ignoring type|Config-build|WARNING: Makefile' \
+        "$SDKDIR/build-$VER.log" | tail -20 >&2
+    exit 1
+}
+for p in luci-app-appdpi luci-i18n-appdpi-zh-cn; do
+    make "package/appdpi/$p/clean" >/dev/null 2>&1 || true
+    make "package/appdpi/$p/compile" -j"$(nproc)" V=w NO_DEPS=1 \
+         APPDFI_SRC_DIR="$ROOT" SOURCE="package/appdpi/$p" \
+         >> "$SDKDIR/build-$VER.log" 2>&1 || {
+        echo "$p 编译失败，日志尾部：" >&2
+        grep -vE 'ignoring type|Config-build|WARNING: Makefile' \
+            "$SDKDIR/build-$VER.log" | tail -20 >&2
+        exit 1
+    }
+done
 
 # 规则库是独立包（openwrt/appdpi-rulepack/），上面的 compile 带不出来。本地构建必须
 # 一起打：引擎包只声明依赖、不再内置规则库，只装引擎的话设备上引擎起不来。

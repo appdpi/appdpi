@@ -27,7 +27,8 @@ private/            本地私有资料（已忽略，不提交）
 make
 sh scripts/build-bpf.sh --check
 sh -n scripts/*.sh
-python3 scripts/ci-matrix.py --arch all --sdk all
+python3 scripts/ci-matrix.py --mode core --arch all --sdk all
+python3 scripts/ci-matrix.py --mode common --sdk all
 ```
 
 修改 `src/bpf/*.c` 后重建对象：
@@ -48,10 +49,10 @@ sh scripts/build-bpf.sh
 
 | 脚本 | 用途 |
 |---|---|
-| `scripts/ci-matrix.py` | 生成工作流构建矩阵 |
+| `scripts/ci-matrix.py` | 生成 common / core 构建矩阵 |
 | `scripts/prepare-ci-data.sh` | 准备地理库与 CDN 数据 |
 | `scripts/gen-cdn-data.sh` | 生成 CDN 服务商库 |
-| `scripts/sdk-build.sh` | 在 OpenWrt SDK 中构建全部软件包 |
+| `scripts/sdk-build.sh` | 在 OpenWrt SDK 中构建通用包或核心包 |
 | `scripts/build-plugin.sh` | 本地 SDK 全量构建 |
 | `scripts/build-luci.sh` | 仅重建 LuCI 相关包 |
 | `scripts/build-bpf.sh` | 编译/校验 eBPF 分类器对象 |

@@ -7,8 +7,8 @@
 *.d
 !src/bpf/appdpi_tc.o
 # LuCI 的 acl.d/ 与 menu.d/ 是目录名，不是编译依赖文件；*.d 会误把这些文件忽略
-!openwrt/appdpi/files/luci/acl.d/
-!openwrt/appdpi/files/luci/menu.d/
+!openwrt/luci-app-appdpi/files/luci/acl.d/
+!openwrt/luci-app-appdpi/files/luci/menu.d/
 
 # 编译与环境缓存
 __pycache__/
@@ -26,7 +26,7 @@ __pycache__/
 dist/
 
 # 由 tools/export_apps.py 生成，打包前生成
-openwrt/appdpi/files/apps.json
+openwrt/luci-app-appdpi/files/apps.json
 
 # 运行期残留
 crash-*

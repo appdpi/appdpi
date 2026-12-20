@@ -66,7 +66,7 @@
 
 ## LuCI 面板
 
-`openwrt/appdpi/files/luci/` 包含：
+`openwrt/luci-app-appdpi/files/luci/` 包含：
 
 - `view/appdpi/`：各页面视图
 - `htdocs/luci-static/resources/appdpi/`：公共脚本、样式与图表组件

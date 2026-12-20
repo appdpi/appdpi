@@ -32,7 +32,7 @@ sh scripts/build-bpf.sh # 修改 src/bpf/*.c 后重建预编译 BPF 对象（需
 - `make` 零警告、零错误
 - 修改 `src/bpf/*.c` 时，`sh scripts/build-bpf.sh --check` 通过（没有 clang 时可跳过）
 - shell 脚本语法检查：`sh -n scripts/*.sh`
-- 工作流文件 YAML 语法有效，矩阵生成命令可运行：`python3 scripts/ci-matrix.py --arch all --sdk all`
+- 工作流文件 YAML 语法有效，矩阵生成命令可运行：`python3 scripts/ci-matrix.py --mode core --arch all --sdk all` 与 `python3 scripts/ci-matrix.py --mode common --sdk all`
 
 ## 代码约定
 
@@ -53,11 +53,11 @@ sh scripts/build-bpf.sh # 修改 src/bpf/*.c 后重建预编译 BPF 对象（需
 
 ## 工作流
 
-`.github/workflows/build-packages.yml` 使用 `scripts/ci-matrix.py` 生成构建矩阵，按架构与 SDK 组合构建包；手动触发时可通过 `release` 下拉框选择是否在同一工作流编译完成后发布 GitHub Release。构建前会执行：
+`.github/workflows/build-packages.yml` 使用 `scripts/ci-matrix.py` 生成 common / core 两个矩阵：通用包固定用 x86_64 SDK 每个 SDK 版本编一次，核心包按所选平台 × SDK 分别编译；手动触发时可通过 `release` 下拉框选择是否在所有 runner 完成后统一发布 GitHub Release。构建前会执行：
 
 ```sh
 python3 tools/export_apps.py --rulepack rules/appdpi.rulepack \
-    --out openwrt/appdpi/files/apps.json --strip-orphans
+    --out openwrt/luci-app-appdpi/files/apps.json --strip-orphans
 ```
 
-随后由 `scripts/prepare-ci-data.sh` 准备 CI 数据，并在 SDK 容器中执行 `scripts/sdk-build.sh`。修改这些脚本或包定义后，请确认工作流仍然可运行且路径一致。
+随后由 `scripts/prepare-ci-data.sh` 准备 CI 数据，并在 SDK 容器中分别执行 `scripts/sdk-build.sh ... common` 与 `scripts/sdk-build.sh ... core`。修改这些脚本或包定义后，请确认工作流仍然可运行且路径一致。

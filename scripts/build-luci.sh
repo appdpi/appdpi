@@ -14,7 +14,7 @@ VER="${1:?用法: $0 <版本[-目标]>，如 24.10.6}"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SDKDIR="${APPDFI_SDK_DIR:-/home/suling/Workspace/sdk}"
 SDK="$SDKDIR/sdk-$VER"
-PO="$ROOT/openwrt/appdpi/files/luci/po/zh_Hans/appdpi.po"
+PO="$ROOT/openwrt/luci-app-appdpi/files/luci/po/zh_Hans/appdpi.po"
 
 [ -d "$SDK" ] || { echo "找不到 SDK：$SDK（先跑 scripts/build-plugin.sh $VER）" >&2; exit 1; }
 
@@ -24,14 +24,22 @@ ln -sfn "$ROOT/openwrt" package/appdpi
 
 # 面板包的 install 直接从工作区拷 JS，但 .lmo 是编译阶段生成到 build_dir 的。
 # make 看到 .built 会整段跳过 Build/Compile，所以先把 po 单独编一遍放回去。
-BUILD=$(ls -d build_dir/target-*/appdpi-[0-9]* 2>/dev/null | tail -1)
+BUILD=$(ls -d build_dir/target-*/luci-app-appdpi-[0-9]* 2>/dev/null | tail -1)
 [ -n "$BUILD" ] || { echo "没有找到 appdpi build_dir，先跑一次全量构建" >&2; exit 1; }
 "$SDK/staging_dir/hostpkg/bin/po2lmo" "$PO" "$BUILD/appdpi.zh-cn.lmo"
 
 T0=$(date +%s)
-make package/appdpi/compile -j"$(nproc)" V=w \
-     APPDFI_SRC_DIR="$ROOT" SOURCE=package/appdpi/appdpi > "$SDKDIR/build-luci-$VER.log" 2>&1 || {
+make package/appdpi/luci-app-appdpi/compile -j"$(nproc)" V=w NO_DEPS=1 \
+     APPDFI_SRC_DIR="$ROOT" SOURCE=package/appdpi/luci-app-appdpi > "$SDKDIR/build-luci-$VER.log" 2>&1 || {
     echo "面板包编译失败，日志尾部：" >&2
+    grep -vE 'ignoring type|Config-build|WARNING: Makefile' \
+        "$SDKDIR/build-luci-$VER.log" | tail -20 >&2
+    exit 1
+}
+make package/appdpi/luci-i18n-appdpi-zh-cn/compile -j"$(nproc)" V=w NO_DEPS=1 \
+     APPDFI_SRC_DIR="$ROOT" SOURCE=package/appdpi/luci-i18n-appdpi-zh-cn \
+     >> "$SDKDIR/build-luci-$VER.log" 2>&1 || {
+    echo "中文语言包编译失败，日志尾部：" >&2
     grep -vE 'ignoring type|Config-build|WARNING: Makefile' \
         "$SDKDIR/build-luci-$VER.log" | tail -20 >&2
     exit 1

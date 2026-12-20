@@ -184,10 +184,6 @@ define Build/Compile
 		CFLAGS="$(TARGET_CFLAGS) $(TARGET_CPPFLAGS) -O2" \
 		APPDPI_BUILD="$(APPDPI_BUILD)" \
 		LDLIBS="-lpcap -lz"
-	# 中文翻译编译成 LuCI 的 .lmo，装到独立的中文语言包里。
-	# 主包只有英文 msgid，没有 .lmo 时 _() 原样返回，界面就是英文。
-	$(STAGING_DIR_HOSTPKG)/bin/po2lmo $(CURDIR)/files/luci/po/zh_Hans/appdpi.po \
-		$(PKG_BUILD_DIR)/appdpi.zh-cn.lmo
 endef
 
 define Package/appdpi/install
@@ -220,88 +216,3 @@ define Package/appdpi/install
 endef
 
 $(eval $(call BuildPackage,appdpi))
-
-# ---- 只读面板 ----
-#
-# 数据面与界面拆成两个包：只用命令行的人装 appdpi 就够了，不想装 luci-base。
-# 两个包共用一个 Makefile，一套定义在两个分支各构建一次，产物格式由分支决定。
-
-define Package/luci-app-appdpi
-  SECTION:=luci
-  CATEGORY:=LuCI
-  SUBMENU:=3. Applications
-  TITLE:=appdpi 应用识别面板
-  URL:=https://github.com/appdpi/appdpi
-  DEPENDS:=+appdpi +luci-base
-  PKGARCH:=all
-endef
-
-define Package/luci-app-appdpi/description
-appdpi 的控制面板。
- 全局流量概况、应用与域名分布、对端分布；单台设备的流量概况、连接信息、
- 对端概况与应用分布；以及策略组、规则、时段、带宽通道与阻断日志的只读展示。
- 页面只读状态文件与状态目录，不执行命令。
-endef
-
-define Package/luci-app-appdpi/install
-	# 六个视图共用的公共件（格式化与刷新控制）
-	$(INSTALL_DIR) $(1)/www/luci-static/resources/appdpi
-	# 与视图同理：通配符安装。自定义模块（ui.js、geoipdb.js…）会随功能增加，
-	# 逐个列文件时漏一行，包照样构建成功、装到设备上却 404。
-	$(INSTALL_DATA) ./files/luci/htdocs/luci-static/resources/appdpi/*.js \
-		$(1)/www/luci-static/resources/appdpi/
-	$(INSTALL_DATA) ./files/luci/htdocs/luci-static/resources/appdpi/*.css \
-		$(1)/www/luci-static/resources/appdpi/
-	# 通配符安装而不是逐个列文件：新增页面时漏写一行，包会照常构建成功、
-	# 装到设备上却少一个视图，只有点进去才会发现。这个错已经犯过一次。
-	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/appdpi
-	$(INSTALL_DATA) ./files/luci/view/appdpi/*.js \
-		$(1)/www/luci-static/resources/view/appdpi/
-	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d
-	$(INSTALL_DATA) ./files/luci/menu.d/luci-app-appdpi.json \
-		$(1)/usr/share/luci/menu.d/luci-app-appdpi.json
-	# scripts/build-plugin.sh 从规则包导出的应用清单，供「应用树」页读取
-	$(INSTALL_DIR) $(1)/usr/share/appdpi
-	if [ -f ./files/apps.json ]; then \
-		$(INSTALL_DATA) ./files/apps.json $(1)/usr/share/appdpi/apps.json; \
-	fi
-	$(INSTALL_DIR) $(1)/usr/share/rpcd/acl.d
-	$(INSTALL_DATA) ./files/luci/acl.d/luci-app-appdpi.json \
-		$(1)/usr/share/rpcd/acl.d/luci-app-appdpi.json
-endef
-
-# ACL 由 rpcd 在启动时读取：升级面板包之后新增/改动过的 ACL 条目要等 rpcd
-# 重启才生效。不重启的话，页面会以为命令被拒绝（面板侧按"没有域名库"隐藏），
-# 用户只能重启路由器才发现。重启一次 rpcd 的代价是当前登录会话失效。
-define Package/luci-app-appdpi/postinst
-#!/bin/sh
-[ -x /etc/init.d/rpcd ] || exit 0
-/etc/init.d/rpcd restart >/dev/null 2>&1
-exit 0
-endef
-
-$(eval $(call BuildPackage,luci-app-appdpi))
-
-define Package/luci-i18n-appdpi-zh-cn
-  SECTION:=luci
-  CATEGORY:=LuCI
-  SUBMENU:=31. Translations
-  TITLE:=Chinese (Simplified) translation for appdpi
-  URL:=https://github.com/appdpi/appdpi
-  DEPENDS:=+luci-app-appdpi
-  PKGARCH:=all
-endef
-
-define Package/luci-i18n-appdpi-zh-cn/description
-appdpi 控制面板的简体中文翻译。
- 主包界面默认英文，装了这个包才显示中文。
-endef
-
-define Package/luci-i18n-appdpi-zh-cn/install
-	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/i18n
-	$(INSTALL_DATA) $(PKG_BUILD_DIR)/appdpi.zh-cn.lmo \
-		$(1)/usr/lib/lua/luci/i18n/appdpi.zh-cn.lmo
-endef
-
-$(eval $(call BuildPackage,luci-i18n-appdpi-zh-cn))
-

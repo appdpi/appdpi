@@ -19,7 +19,7 @@
 | C 引擎 | `src/` | 抓包、解析、流表、匹配、统计、策略执行与持久化 |
 | 命令行 | `src/main.c` | `appdpi` 命令，包含采集、规则查询、策略、通道、自定义应用与存储管理 |
 | OpenWrt 包定义 | `openwrt/` | 引擎、LuCI 面板、规则库、域名库、CDN 库和地理库包 |
-| LuCI 页面 | `openwrt/appdpi/files/luci/` | 前端视图、资源与中文翻译 |
+| LuCI 页面 | `openwrt/luci-app-appdpi/files/luci/` | 前端视图、资源与中文翻译 |
 | 规则数据 | `rules/appdpi.rulepack` | 应用分类与识别规则文本库 |
 | 域名数据 | `rules/appdpi.urlpack` | 域名后缀到应用/分类的映射库 |
 | 运行期脚本 | `scripts/` | 数据准备、CI 构建与设备端数据更新 |

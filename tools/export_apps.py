@@ -177,7 +177,7 @@ def build(rulepack: Path, strip_orphans: bool = False) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser(description="导出应用与分类清单（apps.json）")
     ap.add_argument("--rulepack", default="rules/appdpi.rulepack")
-    ap.add_argument("--out", default="openwrt/appdpi/files/apps.json")
+    ap.add_argument("--out", default="openwrt/luci-app-appdpi/files/apps.json")
     ap.add_argument(
         "--strip-orphans",
         action="store_true",

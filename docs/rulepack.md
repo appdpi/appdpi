@@ -92,7 +92,7 @@ example.com  应用名  分类号
 
 - 规则库与域名库随仓库版本管理，由构建流程生成并校验。
 - 生成规则库时，`openwrt/appdpi-rulepack/Makefile` 会调用 `tools/strip_orphan_apps.py` 去掉没有可用判据的应用，减少安装体积。
-- 打包前由 `tools/export_apps.py` 从规则库导出 `openwrt/appdpi/files/apps.json`，供 LuCI 面板读取。
+- 打包前由 `tools/export_apps.py` 从规则库导出 `openwrt/luci-app-appdpi/files/apps.json`，供 LuCI 面板读取。
 - 不要手工修改规则库中的列数、`[hookers]` 块结构或版本头。
 
 ## 自定义应用

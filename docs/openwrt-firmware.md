@@ -17,12 +17,12 @@ ln -s /path/to/appdpi/openwrt package/appdpi
 
 ### 2. 生成 LuCI 应用清单
 
-`openwrt/appdpi/files/apps.json` 不随仓库提交，需要在编译前生成，否则面板的「应用库」页会缺少应用树：
+`openwrt/luci-app-appdpi/files/apps.json` 不随仓库提交，需要在编译前生成，否则面板的「应用库」页会缺少应用树：
 
 ```sh
 cd /path/to/appdpi
 python3 tools/export_apps.py --rulepack rules/appdpi.rulepack \
-    --out openwrt/appdpi/files/apps.json --strip-orphans
+    --out openwrt/luci-app-appdpi/files/apps.json --strip-orphans
 ```
 
 ### 3. 在 menuconfig 中选择内置软件包
