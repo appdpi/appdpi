@@ -75,11 +75,13 @@ build_common() {
             SOURCE="package/appdpi/$p" || exit 1
     done
 
-    # 面板与中文语言包单独构建；依赖字段保留 +appdpi +luci-base，但
-    # NO_DEPS=1 避免通用 runner 把每个平台的 appdpi 核心重新编一遍。
+    # 面板与中文语言包共用同一个 PKG_BUILD_DIR，.lmo 在前者 Build/Compile 里
+    # 生成；只清一次，不能清第二个包时把刚生成的 .lmo 一起删掉。
+    # 依赖字段保留 +appdpi +luci-base，但 NO_DEPS=1 避免通用 runner 把
+    # 每个平台的 appdpi 核心重新编一遍。
+    make package/appdpi/luci-app-appdpi/clean >/dev/null 2>&1 || true
     for p in luci-app-appdpi luci-i18n-appdpi-zh-cn; do
         echo "    $p"
-        make "package/appdpi/$p/clean" >/dev/null 2>&1 || true
         make "package/appdpi/$p/compile" -j"$(nproc)" NO_DEPS=1 APPDFI_SRC_DIR="$SRC" \
             SOURCE="package/appdpi/$p" || exit 1
     done

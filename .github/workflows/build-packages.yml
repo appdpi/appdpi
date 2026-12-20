@@ -169,6 +169,7 @@ jobs:
         with:
           name: appdpi-common-${{ matrix.sdk }}
           path: .ci-dist/*.${{ matrix.pkg_ext }}
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 14
 
@@ -213,6 +214,7 @@ jobs:
         with:
           name: appdpi-core-${{ matrix.arch }}-${{ matrix.sdk }}
           path: .ci-dist/*.${{ matrix.pkg_ext }}
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 14
 
