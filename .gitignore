@@ -1,0 +1,30 @@
+# 本地私有资料（不随仓库发布）
+/private/
+
+# 构建产物
+/appdpi
+*.o
+*.d
+!src/bpf/appdpi_tc.o
+
+# 编译与环境缓存
+__pycache__/
+*.pyc
+.mypy_cache/
+.ruff_cache/
+.cache/
+*.swp
+*~
+.DS_Store
+
+# CI 临时目录与产物
+.ci-data/
+.ci-dist/
+dist/
+
+# 由 tools/export_apps.py 生成，打包前生成
+openwrt/appdpi/files/apps.json
+
+# 运行期残留
+crash-*
+leak-*

@@ -1,0 +1,207 @@
+name: 编译插件包
+
+# 只保留手动触发：编译与发布在同一个流程中完成。
+#
+# 三个下拉框决定这一次编什么、是否发布 Release。默认全量（六个组合）、不发布；
+# 只验一个组合时各选一项，单次运行的耗时与流量能压到六分之一。
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: 目标架构
+        type: choice
+        default: all
+        options:
+          - all
+          - aarch64_cortex-a53
+          - aarch64_generic
+          - x86_64
+      sdk:
+        description: SDK 版本（决定包格式：24.10 出 ipk，25.12 出 apk）
+        type: choice
+        default: all
+        options:
+          - all
+          - openwrt-24.10
+          - openwrt-25.12
+      release:
+        description: 是否发布 Release
+        type: choice
+        default: 'false'
+        options:
+          - 'false'
+          - 'true'
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  prepare:
+    name: 生成矩阵
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      count: ${{ steps.m.outputs.count }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      release_name: ${{ steps.meta.outputs.release_name }}
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 生成发布元数据
+        id: meta
+        if: ${{ inputs.release == 'true' }}
+        shell: bash
+        run: |
+          set -eu
+          version=$(git log -1 --date=format:%Y.%m.%d --format=%cd)
+          release=$(git rev-list --count HEAD)
+          pkg_ver="${version}-r${release}"
+          echo "release_tag=appdpi_${pkg_ver}" >> "$GITHUB_OUTPUT"
+          echo "release_name=appdpi ${pkg_ver}" >> "$GITHUB_OUTPUT"
+          echo "Release tag: appdpi_${pkg_ver}"
+
+      - name: 按选择筛出组合
+        # 矩阵由脚本算，不写死在 YAML 里：架构与 SDK 的合法组合就是镜像 tag 的
+        # 两半，写死等于把同一份事实维护两遍。
+        id: m
+        env:
+          ARCH: ${{ inputs.arch }}
+          SDK: ${{ inputs.sdk }}
+        run: |
+          set -eu
+          echo "matrix=$(python3 scripts/ci-matrix.py --arch "$ARCH" --sdk "$SDK")" >> "$GITHUB_OUTPUT"
+          echo "count=$(python3 scripts/ci-matrix.py --arch "$ARCH" --sdk "$SDK" --count)" >> "$GITHUB_OUTPUT"
+          echo "本次编 $(python3 scripts/ci-matrix.py --arch "$ARCH" --sdk "$SDK" --count) 个组合"
+
+  build:
+    name: ${{ matrix.arch }}-${{ matrix.sdk }}
+    needs: prepare
+    runs-on: ubuntu-latest
+    # 拉 SDK 与 feeds 是大头，留足余量；卡住时宁可失败也不要挂满默认六小时
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 导出应用清单
+        # 面板的「应用树」页读这份 JSON，不明文解析 300 KB 的规则包。
+        # 它由规则包生成、不进仓库，所以打包前必须先跑一遍，否则装到设备上
+        # 那个页面是空的——而构建本身不会报任何错。
+        run: |
+          python3 tools/export_apps.py \
+            --rulepack rules/appdpi.rulepack \
+            --out openwrt/appdpi/files/apps.json \
+            --strip-orphans
+
+      - name: 在 SDK 容器里编译
+        # SDK 镜像只是个壳，SDK 本体由 setup.sh 现场下载；脚本里再拉 feeds、
+        # 装 libpcap、挂包定义、编译。全部逻辑在 scripts/sdk-build.sh，
+        # 本地与 CI 走同一条路径。
+        #
+        # 产物目录必须落在工作区里：容器退出后 /tmp 就没了，写成 /tmp/dist
+        # 会让下一步拿到空目录，而失败现象要拖到上传产物时才出现。
+        run: |
+          # zxipv6wry 上游只发 7z，容器里没有解压器。数据在 runner 上按
+          # scripts/prepare-ci-data.sh 准备好（下载、解出 ipv6wry.db、验魔数），
+          # 再用 ZXIPV6WRY_PREBUILT 传给容器。这是构建的一部分，不单独占一步。
+          sh scripts/prepare-ci-data.sh "$GITHUB_WORKSPACE/.ci-data"
+
+          # 目录必须先由宿主建好：容器里跑的是 buildbot(1000)，工作区属主不一定
+          # 对得上，让容器自己 mkdir 会直接 Permission denied。
+          rm -rf "$GITHUB_WORKSPACE/.ci-dist"
+          mkdir -p "$GITHUB_WORKSPACE/.ci-dist"
+          chmod 777 "$GITHUB_WORKSPACE/.ci-dist"
+          docker run --rm \
+            -e ZXIPV6WRY_PREBUILT="$GITHUB_WORKSPACE/.ci-data/ipv6wry.db" \
+            -e CDN_PREBUILT="$GITHUB_WORKSPACE/.ci-data/cdn.txt" \
+            -e APPDFI_BUILD="$(echo "$GITHUB_SHA" | cut -c1-7)" \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
+            -w /builder \
+            "ghcr.io/openwrt/sdk:${{ matrix.arch }}-${{ matrix.sdk }}" \
+            /bin/sh -c "bash setup.sh && exec /bin/sh '$GITHUB_WORKSPACE/scripts/sdk-build.sh' '$GITHUB_WORKSPACE' '$GITHUB_WORKSPACE/.ci-dist'"
+          # 包是容器用户写出来的，属主可能不是 runner，后两步读得到但要能删
+          sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE/.ci-dist"
+
+      - name: 整理产物
+        # 同一份包定义会出两个包（引擎与面板）。文件名里已经带架构
+        # （appdpi_1.0.0-r1_x86_64.ipk）或本来就是 all 的，不再重复追加架构，
+        # 只补 SDK 代号，否则会出现
+        # appdpi_1.0.0-r1_x86_64-x86_64-openwrt-24.10.ipk 这种重名。
+        run: |
+          set -eu
+          mkdir -p dist
+          found=0
+          for f in .ci-dist/*.${{ matrix.pkg_ext }}; do
+            [ -f "$f" ] || continue
+            base="$(basename "$f")"
+            stem="${base%.*}"
+            ext="${base##*.}"
+            case "$base" in
+              *_all.*|luci-*|*"${{ matrix.arch }}"*)
+                out="dist/${stem}-${{ matrix.sdk }}.${ext}" ;;
+              *)
+                out="dist/${stem}-${{ matrix.arch }}-${{ matrix.sdk }}.${ext}" ;;
+            esac
+            cp "$f" "$out"
+            found=$((found + 1))
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "没有产出 .${{ matrix.pkg_ext }} 包，检查 ${{ matrix.sdk }} 的产物格式" >&2
+            exit 1
+          fi
+          # 域名库是可选数据包：主包不依赖它，漏编或漏拷时设备上只是「域名库」
+          # 页签与设置项消失，构建本身一句错都不报。产物里必须有它。
+          ls .ci-dist/appdpi-urlpack*.${{ matrix.pkg_ext }} >/dev/null 2>&1 || {
+            echo "没有产出 appdpi-urlpack 包" >&2
+            exit 1
+          }
+          ls -lah dist
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: appdpi-${{ matrix.arch }}-${{ matrix.sdk }}
+          path: dist/*.${{ matrix.pkg_ext }}
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: 发布 Release
+    runs-on: ubuntu-latest
+    needs:
+      - prepare
+      - build
+    if: ${{ inputs.release == 'true' }}
+    steps:
+      - name: 下载全部构建产物
+        uses: actions/download-artifact@v4
+        with:
+          path: release-dist
+          merge-multiple: true
+          pattern: appdpi-*
+
+      - name: 检查构建产物
+        shell: bash
+        run: |
+          set -eu
+          ls -lah release-dist
+          find release-dist -type f \( -name '*.ipk' -o -name '*.apk' \) | grep -q .
+
+      - name: 创建或更新 GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.prepare.outputs.release_tag }}
+          name: ${{ needs.prepare.outputs.release_name }}
+          target_commitish: ${{ github.sha }}
+          files: release-dist/*
+          generate_release_notes: true
+          token: ${{ secrets.GITHUB_TOKEN }}
