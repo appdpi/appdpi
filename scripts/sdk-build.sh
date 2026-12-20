@@ -127,7 +127,9 @@ if [ "$MODE" = common ]; then
         -o -name 'luci-app-appdpi*.ipk' -o -name 'luci-app-appdpi*.apk' \
         -o -name 'luci-i18n-appdpi*.ipk' -o -name 'luci-i18n-appdpi*.apk'
 elif [ "$MODE" = core ]; then
-    collect -name 'appdpi_*.ipk' -o -name 'appdpi_*.apk'
+    # 24.10 (ipk) 与 25.12 (apk) 的核心包文件名不同：apk 用连字符，
+    # 且版本号以数字开头；不要用 appdpi-* 以免把通用包也算进来。
+    collect -name 'appdpi_*.ipk' -o -name 'appdpi-[0-9]*.apk'
 else
     collect -name 'appdpi*.ipk' -o -name 'appdpi*.apk' \
         -o -name 'luci-app-appdpi*.ipk' -o -name 'luci-app-appdpi*.apk' \
