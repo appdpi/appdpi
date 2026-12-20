@@ -1588,6 +1588,12 @@ function buildAppNames(doc) {
 		if (a.app_id != null && a.name)
 			map[a.app_id] = a.name;
 	});
+	/* 新总表最多 200 行，可能超出旧 apps 的 --top；它带 name，必须先补，
+	 * 否则流量详情/概览里新出现的应用全显示成 #编号。 */
+	(doc.traffic_apps || []).forEach(function(a) {
+		if (a.app_id != null && a.name && !map[a.app_id])
+			map[a.app_id] = a.name;
+	});
 	(doc.dev_apps || []).forEach(function(a) {
 		if (a.app_id != null && a.name && !map[a.app_id])
 			map[a.app_id] = a.name;
@@ -3739,16 +3745,13 @@ function trafficAppItems(doc) {
 	items.forEach(function(it) {
 		if (!it.url || !it.app_id)
 			return;
-		const devs = {}, doms = {};
-		const m = appMembers(doc, it.app_id);
-		m.devices.forEach(function(d) { if (d.ip) devs[d.ip] = 1; });
-		m.domains.forEach(function(d) { if (d.domain) doms[d.domain] = 1; });
-		(it.url.devices || []).forEach(function(d) { if (d && d.ip) devs[d.ip] = 1; });
-		(it.url.domains || []).forEach(function(d) {
-			if (d && d.domain) doms[d.domain] = 1;
-		});
-		it.devs = Math.max(Number(it.devs) || 0, Object.keys(devs).length);
-		it.domains = Math.max(Number(it.domains) || 0, Object.keys(doms).length);
+		/* 不再拿旧 app_detail 的设备/域名集合来求并集；那会重新引入窗口
+		 * 数据。应用行用累计关系计数，域名库行用自己列表长度，取较大值
+		 * 作为可展示的下界；精确并集需要累计关系表，不能靠旧 app_detail。 */
+		it.devs = Math.max(Number(it.devs) || 0,
+			(it.url.devices || []).length);
+		it.domains = Math.max(Number(it.domains) || 0,
+			(it.url.domains || []).length);
 	});
 	items.sort(function(x, y) {
 		if ((Number(y.last) || 0) !== (Number(x.last) || 0))
