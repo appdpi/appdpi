@@ -62,7 +62,7 @@ resolve_iface() {
 }
 
 start_service() {
-	local enabled iface rulepack userpack urlpack url_lib idle top fact_cap total_max detail_max report output snaplen max_flows
+	local enabled iface rulepack userpack urlpack url_lib idle fact_cap total_max detail_max report output snaplen max_flows
 	local geo_enabled geo_db geo_override
 	local pdir traffic_keep series_keep series_interval block_mode block_to block_table
 	local log_ip log_flow log_syslog log_dir log_keep log_arg
@@ -94,7 +94,6 @@ start_service() {
 	config_get urlpack  main urlpack  '/etc/appdpi/appdpi.urlpack'
 	config_get_bool url_lib main url_lib 1
 	config_get idle     main idle     '120'
-	config_get top      main top      '50'
 	config_get fact_cap main fact_cap '4096'
 	config_get total_max main total_max '200'
 	config_get detail_max main detail_max '32'
@@ -322,7 +321,6 @@ start_service() {
 		--iface '$iface' \
 		--rulepack '$rulepack' \
 		--idle '$idle' \
-		--top '$top' \
 		--fact-cap '$fact_cap' \
 		--total-max '$total_max' \
 		--detail-max '$detail_max' \

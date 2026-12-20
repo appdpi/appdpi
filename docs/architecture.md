@@ -46,7 +46,7 @@
 - **持久历史**：`series` 趋势、流量日志与 applog spool，保持既有格式；跨重启保存。
 - **静态规则数据**：规则库、`apps.json`、配置、GeoIP/CDN/URL 库；不是流量统计。
 
-流量详情总表每类最多 `total_max` 行，按最近活动排序；弹窗按 `detail_max` 行截断，并在弹窗内显示匹配总数。`status.json` 的 `traffic_*` 小节给流量详情使用，旧小节保留给其他页面兼容。`facts.jsonl` 与 `status.json` 同目录、同一 `seq`，不写入持久目录。
+流量详情总表每类最多 `total_max` 行，按最近活动排序；弹窗按 `detail_max` 行截断，并在弹窗内显示匹配总数。`status.json` 的 `traffic_*` 小节（含 `traffic_dev_apps`、`traffic_urls`）是设备详情、在线用户、规则库域名列表与流量详情的唯一状态来源；不再输出旧 `apps`/`app_detail`/`domains`/`url`/`peers`/`flows`/`live_flows`/`port_stat`/`cc_stat`/`isp_stat` 段。`facts.jsonl` 与 `status.json` 同目录、同一 `seq`，不写入持久目录。
 
 applog 的六类日志字段与触发算法不因数据分层改变；日志序列化仍由原有累计表供给，迁移期间保持旧表并行，直到 golden 回归通过。
 

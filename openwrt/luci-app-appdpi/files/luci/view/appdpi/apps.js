@@ -187,11 +187,11 @@ function urlByCategory(entries) {
 	});
 }
 
-/* 状态文档的 url 段：name → 一行。引擎没开域名库时整段不存在，这里得到
- * 空表，页面上流量列一律显示 -。 */
+/* 流量详情累计的 traffic_urls 段：name → 一行。引擎没开域名库时整段
+ * 不存在，这里得到空表，页面上流量列一律显示 -。 */
 function urlStatusIndex(doc) {
 	const out = {};
-	const list = (doc && Array.isArray(doc.url)) ? doc.url : [];
+	const list = (doc && Array.isArray(doc.traffic_urls)) ? doc.traffic_urls : [];
 	list.forEach(function(r) {
 		if (r && r.name != null)
 			out[String(r.name)] = r;
@@ -253,9 +253,8 @@ function detailTable(heads, list, cells, opts) {
 
 /* 点开域名库里的一个名称。
  *
- * 不复用 appDetailModal：那个按 app_id 去 app_detail 里查，而域名库条目根本
- * 没有 app_id，也没有策略/限速入口。正文照它的结构写：一行汇总（连接数、
- * 上行、下行、最近活动）→ 域名表（有设备数据时再加设备表）。
+ * 不按 app_id 查累计应用：域名库条目没有 app_id。弹窗由 ui.js 的
+ * urlNameModal 统一用 traffic_urls + 事实集聚合。
  *
  * 域名表列库里该 name 的**全部**主域名，有流量就把 bytes/flows 标在对应
  * 行上，没有流量就留 -——不要因为当前没数据就把域名藏起来，用户要看的是

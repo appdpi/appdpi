@@ -252,11 +252,10 @@ return view.extend({
 
 	summary(doc) {
 		const devs = doc.devices || [];
-		/* 「识别应用数」要数全部有流量的应用。traffic_counts 是累计总表
-		 * 的完整行数；旧引擎仍回退到 apps/app_detail 的较大者。 */
+		/* 「识别应用数」数全部有流量的应用：traffic_counts 是累计总表
+		 * 的完整行数。 */
 		const appCount = (doc.traffic_counts && doc.traffic_counts.apps != null)
-			? Number(doc.traffic_counts.apps) || 0
-			: Math.max((doc.apps || []).length, (doc.app_detail || []).length);
+			? Number(doc.traffic_counts.apps) || 0 : 0;
 		let conns = 0, up = 0, down = 0, upRate = 0, downRate = 0;
 		devs.forEach(function(d) {
 			/* 「活动连接」只算在线设备的：离线设备的连接数虽然会随时间
@@ -487,9 +486,8 @@ return view.extend({
 			])
 		]);
 
-		/* 新快照用 trafficAppItems（累计应用 + 域名库同名合并），旧快照回退
-		 * appUrlItems。两类条目都渲染成同一种链接，点开都用事实集弹窗。 */
-		const items = (doc.traffic_apps ? aui.trafficAppItems(doc) : aui.appUrlItems(doc));
+		/* 累计应用 + 域名库同名合并；两类条目都用事实集弹窗。 */
+		const items = aui.trafficAppItems(doc);
 		const rows = items.map(function(it) {
 			const open = function() {
 				if (it.app_id)
@@ -533,9 +531,7 @@ return view.extend({
 			])
 		]);
 
-		const domList = doc.traffic_domains
-			? aui.trafficDomainItems(doc) : (doc.domains || []);
-		const domDevs = doc.traffic_domains ? null : aui.domainDevices(doc);
+		const domList = aui.trafficDomainItems(doc);
 		const rows = domList.map(function(d) {
 			return [
 				cell(aui.trafficDomainCell(doc, d.domain)),
@@ -544,8 +540,7 @@ return view.extend({
 						return aui.trafficUrlDetailModal(doc, d.url_name);
 					  })
 					: aui.trafficAppCell(doc, aui.buildAppNames(doc), d.app_id)),
-				aui.num(String(d.devs != null ? d.devs
-					: ((domDevs && domDevs[d.domain]) || 0))),
+				aui.num(String(d.devs || 0)),
 				aui.num(String(d.hits != null ? d.hits : 0)),
 				aui.num(aui.fmtBytes(d.bytes), d.bytes),
 				/* 域名表的 last 引擎还没输出（另一条分支在加）：没有就显示
@@ -581,7 +576,7 @@ return view.extend({
 			])
 		]);
 
-		const peers = doc.traffic_peers ? aui.trafficPeerItems(doc) : (doc.peers || []);
+		const peers = aui.trafficPeerItems(doc);
 		const rows = peers.map(function(p) {
 			return [
 				cell(aui.deviceLink(p.dev)),

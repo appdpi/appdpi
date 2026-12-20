@@ -2447,9 +2447,6 @@ msgstr "条；弹窗明细最多显示"
 msgid "entries."
 msgstr "条。"
 
-msgid "Legacy page row cap for the older data sections. The traffic detail page uses the separate total/detail limits below. Default 100; values above 200 are not recommended."
-msgstr "旧数据段沿用的页面行数上限。流量详情页改用下方独立的总表/弹窗上限。默认 100；不建议超过 200。"
-
 msgid "Maximum rows on each traffic detail total table. Sorted by recent activity; default 200, allowed 1-1000. This is a display limit, not the fact-store capacity."
 msgstr "流量详情每张总表最多显示多少行。按最近活动排序，默认 200，范围 1–1000。这只是显示上限，不是事实集容量。"
 
@@ -2458,9 +2455,6 @@ msgstr "流量详情每个弹窗子表最多显示多少行。默认 32，范围
 
 msgid "Fact-store capacity: how many recent flow relationships are retained for popup history. Default 4096, allowed 256-65536. This is separate from the display limits above and only affects traffic-detail popups."
 msgstr "事实集容量：为弹窗历史保留多少条最近流关系。默认 4096，范围 256–65536。它与上面的显示上限分开，只影响流量详情弹窗。"
-
-msgid "Legacy Detail Data Entries"
-msgstr "旧版明细数据条数"
 
 msgid "Traffic Detail Total Rows"
 msgstr "流量详情总表行数"
@@ -2473,4 +2467,11 @@ msgstr "事实集容量"
 
 msgid "The detail snapshot is unavailable. Refresh the page."
 msgstr "明细快照暂时不可用，请刷新页面。"
+
+
+msgid "Traffic details"
+msgstr "流量详情"
+
+msgid "Category"
+msgstr "类别"
 

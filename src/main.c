@@ -219,7 +219,6 @@ static void usage(const char *prog)
             "  --dump <文件>      把收到的包另存为 pcap（在线抓包留现场用）\n"
             "  --duration <秒>    在线抓包运行时长，0=直到 Ctrl-C（默认 0）\n"
             "  --idle <秒>        流空闲老化时间（默认按协议：TCP 1200 / UDP 200）\n"
-            "  --top <N>          每类榜单保留前 N 名（默认 100）\n"
             "  --fact-cap <N>     事实集容量（默认 4096，范围 256..65536）\n"
             "  --detail-max <N>   弹窗子表最多显示 N 行（默认 32，范围 1..1000）\n"
             "  --total-max <N>    流量详情总表最多显示 N 行（默认 200，范围 1..1000）\n"
@@ -329,7 +328,7 @@ static int g_url_status;
 static int parse_args(int argc, char **argv, struct collector_opts *o,
                       const char **rules_path, const char **rulepack_path,
                       const char **userpack_path,
-                      int *duration, int *topn,
+                      int *duration,
                       int *json, const char **show, int *ngeoip,
                       const char **out_path, const char **host,
                       const char **arp_path,
@@ -352,7 +351,7 @@ static int parse_args(int argc, char **argv, struct collector_opts *o,
                           !strcmp(a, "--userpack") ||
                           !strcmp(a, "--urlpack") ||
                           !strcmp(a, "--duration") ||
-                          !strcmp(a, "--idle") || !strcmp(a, "--top") ||
+                          !strcmp(a, "--idle") ||
                           !strcmp(a, "--fact-cap") ||
                           !strcmp(a, "--detail-max") ||
                           !strcmp(a, "--total-max") ||
@@ -449,8 +448,6 @@ static int parse_args(int argc, char **argv, struct collector_opts *o,
             *duration = atoi(v);
         else if (!strcmp(a, "--idle"))
             o->flow_idle_ms = (int64_t)atoi(v) * 1000;
-        else if (!strcmp(a, "--top"))
-            *topn = atoi(v);
         else if (!strcmp(a, "--fact-cap")) {
             int n = atoi(v);
             if (n < (int)FACTS_MIN_CAP || n > (int)FACTS_MAX_CAP) {
@@ -1005,7 +1002,7 @@ static void fill_last_addrs(struct dev_row *r)
  * 争表格里的位置——用户看设备表是为了"现在谁在动"，一台昨天跑了 10 GB、
  * 今天已经拔电的设备排在第一位，把真正在用的设备挤到看不见的地方。
  *
- * 两段各自按流量降序，再拼起来（在线在前、离线在后）。--top 的截断发生在
+ * 两段各自按流量降序，再拼起来（在线在前、离线在后）。行数截断发生在
  * 拼接之后，所以在线设备超过 top 时离线设备自然被截掉，这正是想要的：
  * 名额先给在线的。 */
 static int cmp_dev(const void *a, const void *b)
@@ -1258,580 +1255,6 @@ static int cmp_app(const void *a, const void *b)
     return 0;
 }
 
-/* ---- app_detail：按应用聚合的明细，供面板点开应用时用 ----
- *
- * 为什么要在引擎侧聚合：面板只能读到 status.json，而 flows 节按 --top 截断，
- * 浏览器自己聚合出来的"某应用的用户/域名/对端"必然是残缺的——真机上 --top
- * 是 50，点开一个应用可能只列出两台设备。宁可多传几十 KB，也不给半个答案。
- *
- * 只给 apps 节已经排进前 --top 的那几个应用做明细：弹窗只会从列表点进来，
- * 列表以外的应用没人会点。
- */
-#define AD_SUB 6      /* 每个应用最多列几条用户/域名/对端 */
-#define AD_HASH 1024  /* app_id → 行下标的开放寻址表，容量大于应用数即可 */
-
-struct ad_item {
-    char key[96];
-    /* 只有对端用得上。地理串形如"中国–北京–北京 北京互联互通网络科技有限公司"，
-     * 实测 64 字节正好被切在最后一个汉字中间；给一倍余量，配合 utf8_copy
-     * 的整字截断，正常地名都能完整放下 */
-    char loc[128];
-    uint64_t bytes;
-    uint32_t flows;
-};
-
-struct ad_row {
-    uint16_t app_id;
-    uint64_t bytes, up, down;
-    /* 与上一次采样比出来的速率（bit/s）。0 表示这次还没有参照——
-     * 应用刚出现、或者中间隔了太久（引擎重启、页面刚打开）算不准 */
-    uint64_t bps_up, bps_down;
-    int64_t last_seen;
-    uint32_t flows;
-    struct ad_item users[AD_SUB], doms[AD_SUB], peers[AD_SUB];
-    uint8_t nuser, ndom, npeer;
-};
-
-static struct ad_row *g_adrows;
-static uint32_t g_adn;
-
-/* 应用级速率要有"上一次的累计值"才比得出来。按 app_id 存，容量按同时可能
- * 出现在明细里的应用数给（只有排进前 --top 的才做明细，几十个量级） */
-#define AD_PREV_MAX 256
-struct ad_prev {
-    uint16_t app_id;
-    uint64_t up, down;
-    int64_t ms;
-};
-static struct ad_prev g_adprev[AD_PREV_MAX];
-static uint32_t g_adprev_n;
-
-static struct ad_prev *ad_prev_find(uint16_t id)
-{
-    for (uint32_t i = 0; i < g_adprev_n; i++)
-        if (g_adprev[i].app_id == id)
-            return &g_adprev[i];
-    return NULL;
-}
-
-/* 用上一次的累计值与时间差算出速率，然后把这一轮的记下来。
- * dt 太小（同一秒内重算）时直接跳过：除以一个接近 0 的 dt 会得到天文数字，
- * 面板上显示成几 Gbps 比显示不动更让人困惑。 */
-static void ad_rate_update(struct ad_row *r, int64_t now_ms)
-{
-    struct ad_prev *p = ad_prev_find(r->app_id);
-    if (!p) {
-        if (g_adprev_n < AD_PREV_MAX) {
-            p = &g_adprev[g_adprev_n++];
-            p->app_id = r->app_id;
-        } else {
-            /* 表满了就顶掉最久没更新的那条。应用来来去去，不回收的话表
-             * 会被早已消失的应用占满，之后所有新应用都算不出速率 */
-            uint32_t oldest = 0;
-            for (uint32_t i = 1; i < g_adprev_n; i++)
-                if (g_adprev[i].ms < g_adprev[oldest].ms)
-                    oldest = i;
-            p = &g_adprev[oldest];
-            p->app_id = r->app_id;
-            p->up = p->down = 0;
-        }
-    }
-    else if (now_ms > p->ms + 200) {
-        const double dt = (double)(now_ms - p->ms) / 1000.0;
-        if (r->up >= p->up)
-            r->bps_up = (uint64_t)((double)(r->up - p->up) * 8.0 / dt);
-        if (r->down >= p->down)
-            r->bps_down = (uint64_t)((double)(r->down - p->down) * 8.0 / dt);
-    }
-    p->up = r->up;
-    p->down = r->down;
-    p->ms = now_ms;
-}
-static uint32_t g_adh[AD_HASH];   /* 0 = 空，否则是行下标 + 1 */
-
-static void ad_hash_put(uint32_t *tab, size_t cap, uint16_t id, uint32_t val)
-{
-    uint32_t i = (uint32_t)((id * 2654435761u) % cap);
-    for (size_t probe = 0; probe < cap; probe++) {
-        uint32_t *slot = &tab[(i + probe) % cap];
-        if (*slot == 0) {
-            *slot = val;
-            return;
-        }
-    }
-}
-
-static uint32_t ad_hash_get(const uint32_t *tab, size_t cap, uint16_t id)
-{
-    uint32_t i = (uint32_t)((id * 2654435761u) % cap);
-    for (size_t probe = 0; probe < cap; probe++) {
-        uint32_t v = tab[(i + probe) % cap];
-        if (v == 0)
-            return 0;
-        if (g_adrows[v - 1].app_id == id)
-            return v;
-    }
-    return 0;
-}
-
-/* 往一组明细里累加一条。满了就顶掉当前最小的一条：弹窗要的是"主要来源"，
- * 不是全量排名，留 6 条足够看出是谁在用。 */
-static void ad_sub_add(struct ad_item *arr, uint8_t *n, const char *key,
-                       uint64_t bytes, uint32_t flows, const char *loc)
-{
-    for (uint8_t i = 0; i < *n; i++) {
-        if (!strcmp(arr[i].key, key)) {
-            arr[i].bytes += bytes;
-            arr[i].flows += flows;
-            return;
-        }
-    }
-    if (*n < AD_SUB) {
-        struct ad_item *it = &arr[(*n)++];
-        snprintf(it->key, sizeof(it->key), "%s", key);
-        if (loc)
-            utf8_copy(it->loc, sizeof(it->loc), loc);
-        it->bytes = bytes;
-        it->flows = flows;
-        return;
-    }
-    uint8_t min = 0;
-    for (uint8_t i = 1; i < AD_SUB; i++)
-        if (arr[i].bytes < arr[min].bytes)
-            min = i;
-    if (bytes > arr[min].bytes) {
-        struct ad_item *it = &arr[min];
-        snprintf(it->key, sizeof(it->key), "%s", key);
-        utf8_copy(it->loc, sizeof(it->loc), loc ? loc : "");
-        it->bytes = bytes;
-        it->flows = flows;
-    }
-}
-
-static const char *peer_loc(uint8_t ipver, const uint8_t *addr, char *buf,
-                            size_t len, const char **src, char *cty,
-                            size_t clen, char *prov, size_t plen, char *isp,
-                            size_t ilen);
-
-/* 面板里的地址是字符串（ad_sub 只存文本），查实时计数时要再解回二进制。
- * 解析失败返回 0，调用方按"没有实时值"处理。 */
-static int addr_parse_ip(const char *ip, uint8_t *out)
-{
-    if (!ip || !out)
-        return 0;
-    if (inet_pton(AF_INET, ip, out) == 1)
-        return 4;
-    if (inet_pton(AF_INET6, ip, out) == 1)
-        return 6;
-    return 0;
-}
-
-static void collect_app_detail(const struct conn_stat *c, void *arg)
-{
-    (void)arg;
-    if (!filter_match(c->ipver, c->dev))
-        return;
-    uint32_t v = ad_hash_get(g_adh, AD_HASH, c->app_id);
-    if (!v)
-        return;
-    struct ad_row *r = &g_adrows[v - 1];
-    char dev[64], peer[64], loc[96], lc[64], lp[64], isp[64];
-    const char *loc_src = NULL;
-    stats_addr_str(c->ipver, c->dev, dev, sizeof(dev));
-    stats_addr_str(c->ipver, c->peer, peer, sizeof(peer));
-    peer_loc(c->ipver, c->peer, loc, sizeof(loc), &loc_src, lc, sizeof(lc),
-             lp, sizeof(lp), isp, sizeof(isp));
-    uint64_t all = c->bytes_c2s + c->bytes_s2c;
-    r->bytes += all;
-    r->up += c->bytes_c2s;
-    r->down += c->bytes_s2c;
-    r->flows++;
-    /* 该应用"最近活动"取它所有在追踪连接里最新的那条 */
-    if (c->last_seen > r->last_seen)
-        r->last_seen = c->last_seen;
-    ad_sub_add(r->users, &r->nuser, dev, all, 1, NULL);
-    /* 只有名字来源的归属才把域名记进这个应用的明细：否则弹窗里会出现
-     * 「百度 → 域名 github.com」这种对不上的行（应用来自别的通道）。 */
-    if (c->domain[0] && ident_is_domain(c->ident))
-        ad_sub_add(r->doms, &r->ndom, c->domain, all, 1, NULL);
-    ad_sub_add(r->peers, &r->npeer, peer, all, 1, loc);
-}
-
-/* ------------------------------------------------------------------
- * 分组计数（全量，不受 --top 影响）
- *
- * 面板的「域名 × 设备数」「区域/归属/端口 × 设备数、连接数」原来只能从
- * flows / peers 两节里数，而这两节按流量截到前 topn 条：真机上 50 行域名
- * 里有 39 行在 flows 里根本查不到，设备数列直接是 0。
- *
- * 计数本来就和"列几行"是两件事：引擎手里有完整连接表，在一次遍历里把
- * 每组的总量算出来，行数照旧截断，计数字段是全量的。设备数按 MAC 去重，
- * 双栈设备的 v4/v6 只算一台。
- * ------------------------------------------------------------------ */
-
-#define AGGR_MAX     1024          /* 每张聚合表最多记多少个不同的键 */
-#define AGGR_DEV_MAX 64            /* 每组最多记多少台设备（去重后） */
-
-enum aggr_kind { AGGR_DOMAIN, AGGR_ISP, AGGR_CC, AGGR_PORT };
-
-struct aggr_item {
-    char     key[96];
-    uint64_t bytes;
-    uint32_t flows;
-    int64_t  last;
-    uint8_t (*devs)[6];            /* 入选前 N 才分配 */
-    uint32_t ndev;
-    uint8_t  sel;
-};
-
-struct aggr_tab {
-    struct aggr_item *it;
-    uint32_t n, cap;
-    uint32_t *hash;                /* 开放寻址：存下标 + 1 */
-    size_t   hcap;
-};
-
-struct aggr_ctx {
-    struct aggr_tab *tab;
-    enum aggr_kind   kind;
-};
-
-static uint32_t aggr_hash_str(const char *s)
-{
-    uint32_t h = 2166136261u;
-    while (*s) {
-        h ^= (uint8_t)*s++;
-        h *= 16777619u;
-    }
-    return h;
-}
-
-static struct aggr_item *aggr_get(struct aggr_tab *t, const char *key)
-{
-    if (!t->hcap)
-        return NULL;
-    uint32_t i = aggr_hash_str(key) % t->hcap;
-    for (size_t probe = 0; probe < t->hcap; probe++) {
-        uint32_t *slot = &t->hash[(i + probe) % t->hcap];
-        if (*slot == 0)
-            return NULL;
-        struct aggr_item *it = &t->it[*slot - 1];
-        if (!strcmp(it->key, key))
-            return it;
-    }
-    return NULL;
-}
-
-static struct aggr_item *aggr_put(struct aggr_tab *t, const char *key)
-{
-    if (!t->cap || !t->hcap)
-        return NULL;
-    uint32_t i = aggr_hash_str(key) % t->hcap;
-    for (size_t probe = 0; probe < t->hcap; probe++) {
-        uint32_t *slot = &t->hash[(i + probe) % t->hcap];
-        if (*slot == 0) {
-            if (t->n >= t->cap)
-                return NULL;   /* 表满：新键不参与统计，已记的照旧 */
-            struct aggr_item *it = &t->it[t->n];
-            memset(it, 0, sizeof(*it));
-            snprintf(it->key, sizeof(it->key), "%s", key);
-            *slot = ++t->n;
-            return it;
-        }
-        struct aggr_item *it = &t->it[*slot - 1];
-        if (!strcmp(it->key, key))
-            return it;
-    }
-    return NULL;
-}
-
-/* 对端地址 → 区域/归属组键。aggr_key 与"实时视图"共用这一份：
- * 两处各写一遍，迟早出现同一台对端在两个表里归到不同组。 */
-static int aggr_key_peer(enum aggr_kind kind, uint8_t ipver, const void *peer,
-                         char *out, size_t len)
-{
-    char loc[96], cty[64], prov[64], isp[64];
-    const char *src = NULL;
-
-    out[0] = '\0';
-    peer_loc(ipver, peer, loc, sizeof(loc), &src, cty, sizeof(cty),
-             prov, sizeof(prov), isp, sizeof(isp));
-    if (kind == AGGR_ISP) {
-        snprintf(out, len, "%s", isp);
-        return out[0] != '\0';
-    }
-    /* 与面板同一个拼法：国家 + 省；IANA 那几段只留国家，否则会出现
-     * 「IANA特殊地址 多播地址」这种同一件事写两遍的键。 */
-    if (cty[0] && prov[0] && strncmp(cty, "IANA", 4) != 0) {
-        char key[160];
-        snprintf(key, sizeof(key), "%s %s", cty, prov);
-        size_t kn = strlen(key);
-        if (kn >= len)
-            kn = len ? len - 1 : 0;
-        if (kn)
-            memcpy(out, key, kn);
-        if (len)
-            out[kn] = '\0';
-    } else {
-        size_t cn = strlen(cty);
-        if (cn >= len)
-            cn = len ? len - 1 : 0;
-        if (cn)
-            memcpy(out, cty, cn);
-        if (len)
-            out[cn] = '\0';
-    }
-    return out[0] != '\0';
-}
-
-/* 一条连接属于哪个组。返回 0 表示这条连接不参与该维度的统计
- * （没有域名、地理库查不到等）。 */
-static int aggr_key(enum aggr_kind kind, const struct conn_stat *c,
-                    char *out, size_t len)
-{
-    out[0] = '\0';
-    switch (kind) {
-    case AGGR_DOMAIN:
-        /* 只要这条连接记了域名就算——域名表本身也是按 domain 聚合的，
-         * 这里若再要求「归属来源必须是域名」，那些靠 URL 后缀、TLS SNI
-         * 之类通道认出来但 ident 不是 domain 的连接会被漏掉，设备数就
-         * 显示 0（真机上 12 行域名里有 3 行是这种情况）。 */
-        if (!c->domain[0])
-            return 0;
-        snprintf(out, len, "%s", c->domain);
-        return out[0] != '\0';
-    case AGGR_PORT:
-        snprintf(out, len, "%u", (unsigned)c->dport);
-        return 1;
-    case AGGR_ISP:
-    case AGGR_CC:
-        return aggr_key_peer(kind, c->ipver, c->peer, out, len);
-    }
-    return 0;
-}
-
-static void aggr_collect(const struct conn_stat *c, void *arg)
-{
-    struct aggr_ctx *ctx = arg;
-    char key[96];
-    if (!filter_match(c->ipver, c->dev))
-        return;
-    if (!aggr_key(ctx->kind, c, key, sizeof(key)))
-        return;
-    struct aggr_item *it = aggr_put(ctx->tab, key);
-    if (!it)
-        return;
-    uint64_t all = c->bytes_c2s + c->bytes_s2c;
-    it->bytes += all;
-    it->flows++;
-    if (c->last_seen > it->last)
-        it->last = c->last_seen;
-}
-
-/* 第二遍：只给入选前 N 的组数设备，避免为整张表都留设备集合。 */
-static void aggr_collect_devs(const struct conn_stat *c, void *arg)
-{
-    struct aggr_ctx *ctx = arg;
-    char key[96];
-    if (!filter_match(c->ipver, c->dev))
-        return;
-    if (!aggr_key(ctx->kind, c, key, sizeof(key)))
-        return;
-    struct aggr_item *it = aggr_get(ctx->tab, key);
-    if (!it || !it->sel || !it->devs)
-        return;
-    uint8_t mac[6];
-    if (stats_dev_mac_of(g_st, c->ipver, c->dev, mac) != 0)
-        return;
-    for (uint32_t i = 0; i < it->ndev; i++)
-        if (!memcmp(it->devs[i], mac, 6))
-            return;
-    if (it->ndev < AGGR_DEV_MAX)
-        memcpy(it->devs[it->ndev++], mac, 6);
-}
-
-static int cmp_aggr_ptr(const void *a, const void *b)
-{
-    const struct aggr_item *x = *(struct aggr_item *const *)a;
-    const struct aggr_item *y = *(struct aggr_item *const *)b;
-    if (x->bytes != y->bytes)
-        return x->bytes < y->bytes ? 1 : -1;
-    return strcmp(x->key, y->key);
-}
-
-/* 分节输出的两个助手定义在文件后半段（report_fp 附近），这里先用。 */
-static void sec_open(FILE *f, const char *name, int doc, int *first);
-static void sec_close(FILE *f, uint32_t count, int doc);
-
-struct live_grp_ctx {
-    struct aggr_tab *tab;
-    enum aggr_kind kind;
-};
-
-static void live_grp_dom(const struct domain_stat *d, void *arg)
-{
-    struct aggr_tab *tab = arg;
-    struct aggr_item *it;
-
-    if (!d->live)
-        return;
-    it = aggr_put(tab, d->domain);
-    if (it)
-        it->flows += d->live;
-}
-
-static void live_grp_peer(const struct peer_stat *p, void *arg)
-{
-    struct live_grp_ctx *ctx = arg;
-    char key[96];
-    struct aggr_item *it;
-
-    if (!p->live || !filter_match(p->ipver, p->dev))
-        return;
-    if (!aggr_key_peer(ctx->kind, p->ipver, p->peer, key, sizeof(key)))
-        return;
-    it = aggr_put(ctx->tab, key);
-    if (it)
-        it->flows += p->live;
-}
-
-/* 输出一节：{"domain":…,"devs":N,"conns":M,"bytes":B,"last":T}
- *
- * conns 是**实时**活跃连接数（按流表重算，见 live_recount），bytes/devs/last
- * 仍是这张累计表原来的口径。两者混在一行是有意的：连接数回答"现在"，
- * 流量回答"到今天为止"。只有实时计数里出现、累计表里还没有的组要补一行，
- * 否则一个刚活跃起来的端口/区域在表里根本不存在。 */
-static void aggr_emit(FILE *f, struct stats *st, int topn, enum aggr_kind kind,
-                      const char *sec_name, const char *key_field,
-                      int *first, int doc)
-{
-    struct aggr_tab tab, live;
-    memset(&tab, 0, sizeof(tab));
-    memset(&live, 0, sizeof(live));
-    tab.cap = live.cap = AGGR_MAX;
-    tab.hcap = live.hcap = AGGR_MAX * 2;
-    tab.it = calloc(tab.cap, sizeof(*tab.it));
-    tab.hash = calloc(tab.hcap, sizeof(*tab.hash));
-    live.it = calloc(live.cap, sizeof(*live.it));
-    live.hash = calloc(live.hcap, sizeof(*live.hash));
-    if (!tab.it || !tab.hash || !live.it || !live.hash) {
-        free(tab.it);
-        free(tab.hash);
-        free(live.it);
-        free(live.hash);
-        sec_open(f, sec_name, doc, first);
-        sec_close(f, 0, doc);
-        return;
-    }
-    struct aggr_ctx ctx = { &tab, kind };
-    stats_foreach_conn(st, aggr_collect, &ctx);
-
-    /* 实时视图：端口直接扫计数数组；域名用域名表的 live；区域/归属把
-     * 对端表里 live>0 的记录按同一个组键聚合。 */
-    if (kind == AGGR_PORT) {
-        for (uint32_t p = 0; p < 65536u; p++) {
-            uint32_t c = stats_live_port(st, (uint16_t)p);
-            char key[16];
-
-            if (!c)
-                continue;
-            snprintf(key, sizeof(key), "%u", p);
-            struct aggr_item *it = aggr_put(&live, key);
-            if (it)
-                it->flows += c;
-        }
-    } else if (kind == AGGR_DOMAIN) {
-        stats_foreach_domain(st, live_grp_dom, &live);
-    } else if (kind == AGGR_CC || kind == AGGR_ISP) {
-        struct live_grp_ctx lctx = { &live, kind };
-        stats_foreach_peer(st, live_grp_peer, &lctx);
-    }
-
-    uint32_t n = tab.n;
-    struct aggr_item **sorted = calloc(n ? n : 1, sizeof(*sorted));
-    if (!sorted) {
-        free(tab.it);
-        free(tab.hash);
-        free(live.it);
-        free(live.hash);
-        sec_open(f, sec_name, doc, first);
-        sec_close(f, 0, doc);
-        return;
-    }
-    for (uint32_t i = 0; i < n; i++)
-        sorted[i] = &tab.it[i];
-    qsort(sorted, n, sizeof(*sorted), cmp_aggr_ptr);
-
-    uint32_t lim = (uint32_t)topn < n ? (uint32_t)topn : n;
-    /* 只给要输出的这些组留设备集合：一张表全留的话，域名多的时候
-     * 光设备集合就要几百 KB。 */
-    for (uint32_t i = 0; i < lim; i++) {
-        sorted[i]->sel = 1;
-        sorted[i]->devs = calloc(AGGR_DEV_MAX, 6);
-    }
-    stats_foreach_conn(st, aggr_collect_devs, &ctx);
-
-    uint32_t extra = 0;
-    sec_open(f, sec_name, doc, first);
-    for (uint32_t i = 0; i < lim; i++) {
-        struct aggr_item *it = sorted[i];
-        struct aggr_item *lv = aggr_get(&live, it->key);
-
-        fprintf(f, "%s{\"%s\":", i ? "," : "", key_field);
-        jsonq_puts(f, it->key);
-        fprintf(f, ",\"devs\":%u,\"conns\":%u,\"bytes\":%llu,\"last\":%lld}",
-                it->ndev, lv ? lv->flows : 0, (unsigned long long)it->bytes,
-                (long long)(it->last / 1000));
-        free(it->devs);
-    }
-    /* 只有实时计数、累计表里没有的组：按活跃连接数排序后补行，字节/
-     * 设备数留 0。不补的话，新活跃的端口/区域要等第一次流结算之后才出现
-     * 在表里；但补也要受 topn 约束——端口表最多 1024 个键，全补进去会让
-     * status.json 从几十 KB 涨到 200 KB，白写一遍。 */
-    {
-        struct aggr_item **lv_only = calloc(live.n ? live.n : 1,
-                                            sizeof(*lv_only));
-        uint32_t nlv = 0;
-
-        if (lv_only) {
-            for (uint32_t i = 0; i < live.n; i++) {
-                struct aggr_item *lv = &live.it[i];
-
-                if (!aggr_get(&tab, lv->key))
-                    lv_only[nlv++] = lv;
-            }
-            qsort(lv_only, nlv, sizeof(*lv_only), cmp_aggr_ptr);
-            uint32_t nout = (uint32_t)topn < nlv ? (uint32_t)topn : nlv;
-
-            for (uint32_t i = 0; i < nout; i++) {
-                struct aggr_item *lv = lv_only[i];
-
-                fprintf(f, "%s{\"%s\":", (lim + extra) ? "," : "", key_field);
-                jsonq_puts(f, lv->key);
-                fprintf(f, ",\"devs\":0,\"conns\":%u,\"bytes\":0,"
-                        "\"last\":%lld}", lv->flows,
-                        (long long)(now_realtime_ms() / 1000));
-                extra++;
-            }
-            free(lv_only);
-        }
-    }
-    sec_close(f, n + extra, doc);
-    free(sorted);
-    free(tab.it);
-    free(tab.hash);
-    free(live.it);
-    free(live.hash);
-}
-
-static int cmp_ad_item(const void *a, const void *b)
-{
-    const struct ad_item *x = a, *y = b;
-    if (x->bytes != y->bytes)
-        return x->bytes < y->bytes ? 1 : -1;
-    return strcmp(x->key, y->key);
-}
-
 struct dom_row {
     char domain[96];
     uint16_t app_id;
@@ -1842,46 +1265,10 @@ struct dom_row {
     uint64_t bytes;
     int64_t last_seen;
     uint32_t dev_count;
-    /* 指向 stats 里的历史表，不复制内容：写报告期间 stats 一定还活着，
-     * 复制一份反而要按域名为每个对端/设备多做一次分配。 */
-    const struct dom_hist *peers;
-    const struct dom_hist *devs;
 };
 static struct dom_row *g_domrows;
 static uint32_t g_ndom;
 
-/* 域名历史对端/设备写成 ["地址", 字节] 的紧凑数组：字段名重复 20 遍比数据
- * 本身还长，而这份文档每 5 秒重写一次、还要经 rpcd 读出去。 */
-/* 域名历史对端/设备：[地址, 字节, 当前连接数]。第三个元素是实时计数，
- * 面板域名弹窗拿它填「Connections」列——历史行以前这一列只能是 "-"。
- * 实时键与流表重算用的是同一套（LK_DEV_DOMAIN / LK_DOMAIN_PEER）。 */
-/* 实时连接计数的组合维度：键配方在 stats.c，main.c/collect.c 共用同一份 */
-#define live_key stats_live_key
-#define LK_APP_DOMAIN STATS_LIVE_DIM_APP_DOMAIN
-#define LK_APP_PEER   STATS_LIVE_DIM_APP_PEER
-#define LK_DEV_DOMAIN STATS_LIVE_DIM_DEV_DOMAIN
-#define LK_DOMAIN_PEER STATS_LIVE_DIM_DOMAIN_PEER
-
-static void dom_hist_json(FILE *f, const char *key, const struct dom_hist *h,
-                          struct stats *st, const char *domain, int is_dev)
-{
-    if (!h || !h->n)
-        return;
-    fprintf(f, ",\"%s\":[", key);
-    for (uint8_t i = 0; i < h->n; i++) {
-        char ab[64];
-        uint64_t k;
-
-        stats_addr_str(h->e[i].ipver, h->e[i].addr, ab, sizeof(ab));
-        k = live_key(is_dev ? LK_DEV_DOMAIN : LK_DOMAIN_PEER, 0,
-                     h->e[i].ipver, h->e[i].addr, domain);
-        fprintf(f, "%s[", i ? "," : "");
-        jsonq_puts(f, ab);
-        fprintf(f, ",%llu,%u]", (unsigned long long)h->e[i].bytes,
-                stats_live_key_get(st, k));
-    }
-    fputc(']', f);
-}
 static void collect_dom(const struct domain_stat *d, void *arg)
 {
     uint32_t *n = arg;
@@ -1892,18 +1279,8 @@ static void collect_dom(const struct domain_stat *d, void *arg)
     g_domrows[*n].bytes = d->bytes;
     g_domrows[*n].last_seen = d->last_seen;
     g_domrows[*n].dev_count = d->dev_count;
-    g_domrows[*n].peers = d->peers;
-    g_domrows[*n].devs = d->devs;
     (*n)++;
 }
-static int cmp_dom(const void *a, const void *b)
-{
-    const struct dom_row *x = a, *y = b;
-    if (x->bytes != y->bytes)
-        return x->bytes < y->bytes ? 1 : -1;
-    return 0;
-}
-
 static int cmp_dom_last(const void *a, const void *b)
 {
     const struct dom_row *x = a, *y = b;
@@ -1998,7 +1375,7 @@ static void collect_peer(const struct peer_stat *p, void *arg)
 
 /* 对端段的排序：按流量（进+出）降序，与设备段同一口径。
  *
- * 截断发生在排序之后才有意义——原来的顺序是哈希表的遍历序，--top 取到的
+ * 截断发生在排序之后才有意义——原来的顺序是哈希表的遍历序，截断取到的
  * 是"随便几台"，前 N 名与真实大户无关。同流量时按对端地址升序，两次快照
  * 之间顺序稳定，便于对比。 */
 /* 区域/归属的累计总表：从 peer_stat 聚合（设备 x 对端），不再从连接环
@@ -2129,6 +1506,9 @@ static void grp_free(struct grp_row *g, uint32_t n)
     free(g);
 }
 
+static void sec_open(FILE *f, const char *name, int doc, int *first);
+static void sec_close(FILE *f, uint32_t count, int doc);
+
 static void emit_traffic_groups(FILE *f, const struct peer_row *pr, uint32_t n,
                                 int isp, int *first, int doc)
 {
@@ -2237,13 +1617,6 @@ static void collect_conn(const struct conn_stat *c, void *arg)
              NULL, 0);
     (*n)++;
 }
-static int cmp_conn(const void *a, const void *b)
-{
-    const struct conn_row *x = a, *y = b;
-    if (x->bytes != y->bytes) return x->bytes < y->bytes ? 1 : -1;
-    return 0;
-}
-
 static int cmp_conn_last(const void *a, const void *b)
 {
     const struct conn_row *x = a, *y = b;
@@ -2251,18 +1624,6 @@ static int cmp_conn_last(const void *a, const void *b)
         return x->last_seen < y->last_seen ? 1 : -1;
     if (x->bytes != y->bytes) return x->bytes < y->bytes ? 1 : -1;
     return 0;
-}
-
-static void fmt_human(uint64_t v, char *buf, size_t len)
-{
-    static const char *u[] = { "B", "K", "M", "G", "T" };
-    double d = (double)v;
-    int i = 0;
-    while (d >= 1024.0 && i < 4) {
-        d /= 1024.0;
-        i++;
-    }
-    snprintf(buf, len, "%.2f%s", d, u[i]);
 }
 
 /* 周期报告用：把 report 的入参打包，供采集层回调时还原。 */
@@ -3353,7 +2714,7 @@ static void sec_close(FILE *f, uint32_t count, int doc)
  * 两份文件在同一次报告里写，meta.seq 相同，面板据此判断是不是同一快照。 */
 static int g_emit_devices = 1;
 /* 设备段是否全量。devices.json 要"全部设备"（面板的设备详情口径），
- * 逐行输出与 --top 仍按条数截断。 */
+ * 逐行输出仍按行数截断。 */
 static int g_devices_full;
 /* 写 devices.json 时额外输出一份按地址的明细（ips 段）。设备详情页是以
  * 单个 IP 为单位打开的：速率、时延、MSS、重传、在线时长都必须是这个地址
@@ -3364,7 +2725,7 @@ static int g_emit_ips;
 static FILE *g_ips_fp;
 /* 这次报告是否真的写出了 ips 数组（空数组也要补一对括号） */
 static int g_ips_written;
-/* 本次合并后的设备行数（不受 --top 影响），写进 devices.json 的 devices_total */
+/* 本次合并后的设备行数，写进 devices.json 的 devices_total */
 static uint32_t g_dev_rows_total;
 
 /* ---- 域名库（url 段）：按 name 汇总 ----
@@ -3415,6 +2776,8 @@ struct url_grp {
     struct url_cat_cnt cat[URL_CAT_MAX];
     uint32_t ndom;
     const struct domain_stat *doms[URL_ROW_DOMAINS];
+    uint32_t ndom_total;   /* 该 name 下累计域名数（不截断） */
+    uint32_t dev_count;    /* 该 name 下累计设备数的下界（各域名 max） */
     uint32_t ndev;
     struct url_dev devs[URL_ROW_DEVS];
     uint32_t npeer;
@@ -3430,15 +2793,6 @@ static void url_collect_one(const struct domain_stat *d, void *arg)
     c->items[c->n].key = d->url_bytes;
     c->items[c->n].p = d;
     c->n++;
-}
-
-static int cmp_url_grp(const void *a, const void *b)
-{
-    const struct url_grp *x = a, *y = b;
-
-    if (x->bytes != y->bytes)
-        return x->bytes < y->bytes ? 1 : -1;
-    return strcmp(x->name, y->name);
 }
 
 /* 这条 name 最终用哪个类别：候选里字节最多的；并列取 cat_id 小的，保证
@@ -3480,84 +2834,46 @@ static void url_cat_add(struct url_grp *g, uint16_t cat_id, const char *cat,
     g->ncat++;
 }
 
-/* 把一条域名行的历史设备并进 name 的设备表。同一台设备在多个域名下出现时
- * 字节相加；超出上限的丢最晚来的——这里只做展示，不做精确账单。 */
-static void url_merge_dev(struct url_grp *g, const struct dom_hist *h)
+/* 邻居表/租约刷新。报告和日志外发是两条独立路径：只在 report_fp 里刷新
+ * 会让只开 --log-ip、没开面板报告的场景一直读到启动时的空表（hostname
+ * 0% 的根因）。两条路径共用这一个限流入口，最多每秒读一次。 */
+static void hostinfo_refresh_throttled(void)
 {
-    if (!h)
-        return;
-    for (uint8_t i = 0; i < h->n && i < DOM_HIST_SLOTS; i++) {
-        const struct dom_hist_ent *e = &h->e[i];
-        if (!e->bytes)
-            continue;
-        uint32_t k;
-        for (k = 0; k < g->ndev; k++) {
-            if (g->devs[k].ipver == e->ipver &&
-                memcmp(g->devs[k].addr, e->addr,
-                       e->ipver == 4 ? 4 : 16) == 0) {
-                g->devs[k].bytes += e->bytes;
-                break;
-            }
-        }
-        if (k < g->ndev)
-            continue;
-        if (g->ndev >= URL_ROW_DEVS)
-            continue;
-        g->devs[g->ndev].ipver = e->ipver;
-        memcpy(g->devs[g->ndev].addr, e->addr, 16);
-        g->devs[g->ndev].bytes = e->bytes;
-        g->ndev++;
+    static int64_t hi_ms;
+    int64_t now_ms = appdpi_mono_ms();
+    if (g_hi && now_ms - hi_ms >= 1000) {
+        hi_ms = now_ms;
+        hostinfo_refresh(g_hi, g_arp_path, g_lease_path);
     }
 }
 
-/* 对端并进 name 的对端表：同一对端在多个域名下出现时字节相加。
- * 面板的应用弹窗有「对端」表，域名库条目要与之对标就得有这份数据。 */
-static void url_merge_peer(struct url_grp *g, const struct dom_hist *h)
+/* 流量详情/设备页用的域名库应用汇总：只取累计表，不依赖旧 dom_hist 历史。
+ * 每行带该 name 的累计字节/流数/活跃连接/最近活动、累计域名数，以及与
+ * 设备页/域名库弹窗共用的域名列表。设备与对端的最近关系明细由事实集回答，
+ * 这里不再输出旧 url 段那两组窗口数组。 */
+static int cmp_turl_grp_last(const void *a, const void *b)
 {
-    if (!h)
-        return;
-    for (uint8_t i = 0; i < h->n && i < DOM_HIST_SLOTS; i++) {
-        const struct dom_hist_ent *e = &h->e[i];
-        if (!e->bytes)
-            continue;
-        uint32_t k;
-        for (k = 0; k < g->npeer; k++) {
-            if (g->peers[k].ipver == e->ipver &&
-                memcmp(g->peers[k].addr, e->addr,
-                       e->ipver == 4 ? 4 : 16) == 0) {
-                g->peers[k].bytes += e->bytes;
-                break;
-            }
-        }
-        if (k < g->npeer)
-            continue;
-        if (g->npeer >= URL_ROW_PEERS)
-            continue;
-        g->peers[g->npeer].ipver = e->ipver;
-        memcpy(g->peers[g->npeer].addr, e->addr, 16);
-        g->peers[g->npeer].bytes = e->bytes;
-        g->npeer++;
-    }
+    const struct url_grp *x = a, *y = b;
+
+    if (x->last != y->last)
+        return x->last < y->last ? 1 : -1;
+    if (x->bytes != y->bytes)
+        return x->bytes < y->bytes ? 1 : -1;
+    return strcmp(x->name, y->name);
 }
 
-static uint32_t emit_url_rows(FILE *f, struct stats *st, int topn)
+static void emit_traffic_urls(FILE *f, struct stats *st, int *first, int doc)
 {
     struct app_collect_ctx c = { NULL, 0, 4096 };
     struct url_grp *grp = NULL;
-    uint32_t ngrp = 0, cap = 0, printed = 0;
-    uint32_t limrows = topn > 0 ? (uint32_t)topn : URL_ROW_MAX;
+    uint32_t ngrp = 0, cap = 0;
 
     if (!g_url || !st)
-        return 0;
+        return;
     c.items = malloc(c.cap * sizeof(*c.items));
     if (!c.items)
-        return 0;
+        return;
     stats_foreach_domain(st, url_collect_one, &c);
-    if (!c.n) {
-        free(c.items);
-        return 0;
-    }
-
     for (size_t i = 0; i < c.n; i++) {
         const struct domain_stat *d = c.items[i].p;
         const struct urlpack_ent *e = urlpack_entry(g_url, d->url_idx - 1);
@@ -3565,16 +2881,17 @@ static uint32_t emit_url_rows(FILE *f, struct stats *st, int topn)
 
         if (!e)
             continue;
-        /* 按 name 找已有的组：同名的域名行归到一起 */
-        for (uint32_t k = 0; k < ngrp; k++)
+        for (uint32_t k = 0; k < ngrp; k++) {
             if (!strcmp(grp[k].name, e->name)) {
                 g = &grp[k];
                 break;
             }
+        }
         if (!g) {
             if (ngrp == cap) {
                 uint32_t ncap = cap ? cap * 2 : 64;
                 struct url_grp *ng = realloc(grp, ncap * sizeof(*ng));
+
                 if (!ng)
                     break;
                 grp = ng;
@@ -3589,168 +2906,50 @@ static uint32_t emit_url_rows(FILE *f, struct stats *st, int topn)
         g->conns += d->url_live;
         if (d->last_seen > g->last)
             g->last = d->last_seen;
-        url_cat_add(g, e->cat_id, e->cat, d->url_bytes);
+        if (d->dev_count > g->dev_count)
+            g->dev_count = d->dev_count;
+        g->ndom_total++;
         if (g->ndom < URL_ROW_DOMAINS)
             g->doms[g->ndom++] = d;
-        url_merge_dev(g, d->devs);
-        url_merge_peer(g, d->peers);
+        url_cat_add(g, e->cat_id, e->cat, d->url_bytes);
     }
     free(c.items);
 
     if (ngrp > 1)
-        qsort(grp, ngrp, sizeof(*grp), cmp_url_grp);
-    if (limrows > ngrp)
-        limrows = ngrp;
-
-    for (uint32_t i = 0; i < limrows; i++) {
+        qsort(grp, ngrp, sizeof(*grp), cmp_turl_grp_last);
+    uint32_t lim = (uint32_t)g_total_max < ngrp ? (uint32_t)g_total_max : ngrp;
+    if (!lim)
+        goto done;
+    sec_open(f, "traffic_urls", doc, first);
+    for (uint32_t i = 0; i < lim; i++) {
         const struct url_grp *g = &grp[i];
         uint16_t cat_id = 0;
         const char *cat = "";
+
         url_cat_final(g, &cat_id, &cat);
-        fprintf(f, "%s{\"name\":", printed ? "," : "");
+        fprintf(f, "%s{\"name\":", i ? "," : "");
         jsonq_puts(f, g->name);
         fprintf(f, ",\"cat_id\":%u,\"cat\":", cat_id);
         jsonq_puts(f, cat);
-        fprintf(f, ",\"bytes\":%llu,\"flows\":%u,\"conns\":%u,"
-               "\"last\":%lld,\"domains\":[",
-                (unsigned long long)g->bytes, g->conns, g->conns,
-                (long long)(g->last / 1000));
+        fprintf(f, ",\"bytes\":%llu,\"flows\":%u,\"live\":%u,"
+                   "\"last\":%lld,\"devs\":%u,\"domain_count\":%u,"
+                   "\"domains\":[",
+                (unsigned long long)g->bytes, g->flows, g->conns,
+                (long long)(g->last / 1000), g->dev_count, g->ndom_total);
         for (uint32_t k = 0; k < g->ndom; k++) {
             const struct domain_stat *d = g->doms[k];
+
             fprintf(f, "%s{\"domain\":", k ? "," : "");
             jsonq_puts(f, d->domain);
-            fprintf(f, ",\"bytes\":%llu,\"flows\":%u,\"conns\":%u}",
-                    (unsigned long long)d->url_bytes, d->url_live,
+            fprintf(f, ",\"bytes\":%llu,\"flows\":%u,\"live\":%u}",
+                    (unsigned long long)d->url_bytes, d->url_hits,
                     d->url_live);
         }
-        fputs("],\"devices\":[", f);
-        for (uint32_t k = 0; k < g->ndev; k++) {
-            char ab[64];
-            stats_addr_str(g->devs[k].ipver, g->devs[k].addr, ab, sizeof(ab));
-            uint32_t dc = 0;
-            for (uint32_t j = 0; j < g->ndom; j++)
-                dc += stats_live_key_get(st,
-                    live_key(LK_DEV_DOMAIN, 0, g->devs[k].ipver,
-                             g->devs[k].addr, g->doms[j]->domain));
-            fprintf(f, "%s{\"ip\":\"%s\",\"bytes\":%llu,\"flows\":%u,"
-                    "\"conns\":%u}",
-                    k ? "," : "", ab, (unsigned long long)g->devs[k].bytes,
-                    dc, dc);
-        }
-        /* 对端：应用弹窗有这张表，域名库条目要能对标 */
-        fputs("],\"peers\":[", f);
-        for (uint32_t k = 0; k < g->npeer; k++) {
-            char ab[64];
-            struct geoip_fields gf;
-            stats_addr_str(g->peers[k].ipver, g->peers[k].addr, ab, sizeof(ab));
-            uint32_t pc = 0;
-            for (uint32_t j = 0; j < g->ndom; j++)
-                pc += stats_live_key_get(st,
-                    live_key(LK_DOMAIN_PEER, 0, g->peers[k].ipver,
-                             g->peers[k].addr, g->doms[j]->domain));
-            fprintf(f, "%s{\"peer\":\"%s\",\"bytes\":%llu,\"flows\":%u,"
-                    "\"conns\":%u",
-                    k ? "," : "", ab, (unsigned long long)g->peers[k].bytes,
-                    pc, pc);
-            /* 位置：面板的对端表有「位置」列，域名库条目要与应用弹窗对标。
-             * 域名行的历史对端只存了地址与字节，地理位置在这里现查一次
-             * （库不在或查不到就不输出该字段，面板印 "-"）。 */
-            if (geoip_fill_fields(g_geoip, g->peers[k].ipver, g->peers[k].addr, &gf) && gf.loc[0]) {
-                fputs(",\"loc\":", f);
-                jsonq_puts(f, gf.loc);
-            }
-            fputc('}', f);
-        }
         fputs("]}", f);
-        printed++;
     }
+    sec_close(f, ngrp, doc);
+done:
     free(grp);
-    return printed;
-}
-
-/* app_detail 的实时补充：连接明细环只有已结算的流，活跃流要按实时表补。
- * 行里字节取累计值，连接数在输出时按实时键再查。 */
-struct ad_live_ctx {
-    struct stats *st;
-    struct ad_row *r;
-};
-
-static int ad_sub_has(const struct ad_item *it, uint8_t n, const char *key)
-{
-    for (uint8_t i = 0; i < n; i++)
-        if (!strcmp(it[i].key, key))
-            return 1;
-    return 0;
-}
-
-static void ad_live_user_cb(const struct dev_app_stat *a, void *arg)
-{
-    struct ad_live_ctx *c = arg;
-    char ip[64];
-
-    if (!a->live || a->app_id != c->r->app_id)
-        return;
-    stats_addr_str(a->ipver, a->dev, ip, sizeof(ip));
-    if (ad_sub_has(c->r->users, c->r->nuser, ip))
-        return;
-    ad_sub_add(c->r->users, &c->r->nuser, ip, 0, 0, NULL);
-}
-
-static void ad_live_dom_cb(const struct domain_stat *d, void *arg)
-{
-    struct ad_live_ctx *c = arg;
-    uint64_t k;
-
-    if (!d->live)
-        return;
-    k = live_key(LK_APP_DOMAIN, c->r->app_id, 0, NULL, d->domain);
-    if (!stats_live_key_get(c->st, k))
-        return;
-    if (ad_sub_has(c->r->doms, c->r->ndom, d->domain))
-        return;
-    ad_sub_add(c->r->doms, &c->r->ndom, d->domain, 0, 0, NULL);
-}
-
-static void ad_live_peer_cb(const struct peer_stat *p, void *arg)
-{
-    struct ad_live_ctx *c = arg;
-    char peer[64], loc[96], cty[64], prov[64], isp[64];
-    const char *loc_src = NULL;
-    uint64_t k;
-
-    if (!p->live)
-        return;
-    k = live_key(LK_APP_PEER, c->r->app_id, p->ipver, p->peer, NULL);
-    if (!stats_live_key_get(c->st, k))
-        return;
-    stats_addr_str(p->ipver, p->peer, peer, sizeof(peer));
-    peer_loc(p->ipver, p->peer, loc, sizeof(loc), &loc_src, cty, sizeof(cty),
-             prov, sizeof(prov), isp, sizeof(isp));
-    if (ad_sub_has(c->r->peers, c->r->npeer, peer))
-        return;
-    ad_sub_add(c->r->peers, &c->r->npeer, peer, 0, 0, loc);
-}
-
-static void ad_live_fill(struct stats *st, struct ad_row *r)
-{
-    struct ad_live_ctx c = { st, r };
-
-    stats_foreach_dev_app(st, ad_live_user_cb, &c);
-    stats_foreach_domain(st, ad_live_dom_cb, &c);
-    stats_foreach_peer(st, ad_live_peer_cb, &c);
-}
-
-/* 邻居表/租约刷新。报告和日志外发是两条独立路径：只在 report_fp 里刷新
- * 会让只开 --log-ip、没开面板报告的场景一直读到启动时的空表（hostname
- * 0% 的根因）。两条路径共用这一个限流入口，最多每秒读一次。 */
-static void hostinfo_refresh_throttled(void)
-{
-    static int64_t hi_ms;
-    int64_t now_ms = appdpi_mono_ms();
-    if (g_hi && now_ms - hi_ms >= 1000) {
-        hi_ms = now_ms;
-        hostinfo_refresh(g_hi, g_arp_path, g_lease_path);
-    }
 }
 
 static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
@@ -3863,7 +3062,7 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                 n = w;
             }
             g_dev_rows_total = n;
-            /* --top 0 表示全量（docs/architecture.md）：设备段本来
+            /* 设备段本来
              * 就要全量，面板的"最多 N 名"只管各节排行。 */
             uint32_t lim = (g_devices_full || topn <= 0)
                                ? n
@@ -4025,30 +3224,9 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                 stats_foreach_app(st, collect_app, &n);
             qsort(g_approws, n, sizeof(*g_approws), cmp_app);
             n_approws = n;
-            sec_open(f, "apps", doc, first);
-            uint32_t lim = (uint32_t)topn < n ? (uint32_t)topn : n;
-            for (uint32_t i = 0; i < lim; i++) {
-                const struct app *ap =
-                    app_lookup(g_appdb, g_approws[i].app_id);
-                /* 中文名优先，没有就退回英文名；两者都没有输出 null，
-                 * 让面板能区分"没这个应用"与"应用名未知"。 */
-                const char *nm = NULL;
-                if (ap)
-                    nm = ap->name_zh[0] ? ap->name_zh
-                                        : (ap->name[0] ? ap->name : NULL);
-                fprintf(f, "%s{\"app_id\":%u,\"name\":", i ? "," : "",
-                        g_approws[i].app_id);
-                jsonq_puts(f, nm);
-                fprintf(f, ",\"flows\":%u,\"conns\":%u,\"bytes\":%llu,"
-                       "\"last\":%lld}",
-                        g_approws[i].flows, g_approws[i].conns,
-                        (unsigned long long)g_approws[i].bytes,
-                        (long long)(g_approws[i].last_seen / 1000));
-            }
-            sec_close(f, n, doc);
         }
 
-        /* 设备 x 应用。与上一节同时输出：面板要按设备下钻，靠这一节过滤。 */
+        /* 设备 x 应用（累计）。与上一节同时输出：面板要按设备下钻，靠这一节过滤。 */
         uint32_t total = stats_dev_app_count(st);
         g_ndarows = total > DEV_APPS_OUT_MAX ? DEV_APPS_OUT_MAX : total;
         g_darows = calloc(DEV_APPS_OUT_MAX, sizeof(*g_darows));
@@ -4057,7 +3235,7 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
             stats_foreach_dev_app(st, collect_dev_app_row, NULL);
             uint32_t nd = g_dan;
             qsort(g_darows, nd, sizeof(*g_darows), cmp_dev_app);
-            sec_open(f, "dev_apps", doc, first);
+            sec_open(f, "traffic_dev_apps", doc, first);
             for (uint32_t i = 0; i < nd; i++) {
                 const struct app *ap = app_lookup(g_appdb, g_darows[i].app_id);
                 const char *nm = NULL;
@@ -4080,114 +3258,6 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
             g_darows = NULL;
         }
 
-        /* 应用明细：面板点开一个应用时用它。
-         *
-         * 覆盖**全部**有流量的应用，不只前 --top。原先只做前 topn 个，
-         * 理由是"列表外的没人会点"——但设备详情页的 dev_apps 是**该设备**
-         * 的应用列表，与全局 topn 不是同一个集合，末尾那些应用在面板上
-         * 显示成不可点的纯文本（用户实测反馈）。全量后条目数受实际活跃
-         * 应用数约束（真机实测约 90 条），文档增量十几 KB。
-         *
-         * 每个应用最多列 AD_SUB 条用户/域名/对端，满了顶掉最小的，
-         * 这样一屏就能读出"谁在用、访问了哪、连到哪"。
-         */
-        if (g_approws && n_approws) {
-            uint32_t nad = n_approws;
-            g_adrows = calloc(nad, sizeof(*g_adrows));
-            if (g_adrows) {
-                memset(g_adh, 0, sizeof(g_adh));
-                for (uint32_t i = 0; i < nad; i++) {
-                    /* 字节与连接数一律从连接明细重新算，不从 apps 节搬：
-                     * 两节口径不同（apps 是关闭流也累计的历史值，明细只含
-                     * 连接表里还在的那些），搬过来再累加会翻倍。 */
-                    g_adrows[i].app_id = g_approws[i].app_id;
-                    ad_hash_put(g_adh, AD_HASH, g_adrows[i].app_id, i + 1);
-                }
-                g_adn = nad;
-                stats_foreach_conn(st, collect_app_detail, NULL);
-                sec_open(f, "app_detail", doc, first);
-                for (uint32_t i = 0; i < g_adn; i++) {
-                    struct ad_row *r = &g_adrows[i];
-                    const struct app *ap = app_lookup(g_appdb, r->app_id);
-                    const char *nm = NULL;
-                    if (ap)
-                        nm = ap->name_zh[0] ? ap->name_zh
-                                            : (ap->name[0] ? ap->name : NULL);
-                    ad_live_fill(st, r);
-                    qsort(r->users, r->nuser, sizeof(r->users[0]), cmp_ad_item);
-                    qsort(r->doms, r->ndom, sizeof(r->doms[0]), cmp_ad_item);
-                    qsort(r->peers, r->npeer, sizeof(r->peers[0]), cmp_ad_item);
-                    fprintf(f, "%s{\"app_id\":%u,\"name\":", i ? "," : "",
-                            r->app_id);
-                    jsonq_puts(f, nm);
-                    fprintf(f, ",\"conns\":%u",
-                            stats_live_app(st, r->app_id));
-                    ad_rate_update(r, now_realtime_ms());
-                    uint32_t ac = stats_live_app(st, r->app_id);
-
-                    fprintf(f,
-                            ",\"bytes\":%llu,\"up\":%llu,\"down\":%llu,"
-                            "\"bps_up\":%llu,\"bps_down\":%llu,"
-                            "\"last\":%lld,\"flows\":%u,\"users\":[",
-                            (unsigned long long)r->bytes,
-                            (unsigned long long)r->up,
-                            (unsigned long long)r->down,
-                            (unsigned long long)r->bps_up,
-                            (unsigned long long)r->bps_down,
-                            (long long)(r->last_seen / 1000), ac);
-                    for (uint8_t k = 0; k < r->nuser; k++) {
-                        uint8_t ab[16];
-                        int fam = addr_parse_ip(r->users[k].key, ab);
-
-                        uint32_t uc = fam ? stats_live_dev_app(st,
-                            (uint8_t)fam, ab, r->app_id) : 0;
-
-                        fprintf(f,
-                                "%s{\"ip\":\"%s\",\"bytes\":%llu,"
-                                "\"flows\":%u,\"conns\":%u}",
-                                k ? "," : "", r->users[k].key,
-                                (unsigned long long)r->users[k].bytes,
-                                uc, uc);
-                    }
-                    fputs("],\"domains\":[", f);
-                    for (uint8_t k = 0; k < r->ndom; k++) {
-                        fputs(k ? ",{\"domain\":" : "{\"domain\":", f);
-                        jsonq_puts(f, r->doms[k].key);
-                        uint32_t dc = stats_live_key_get(st,
-                            live_key(LK_APP_DOMAIN, r->app_id, 0, NULL,
-                                     r->doms[k].key));
-
-                        fprintf(f, ",\"bytes\":%llu,\"flows\":%u,\"conns\":%u}",
-                                (unsigned long long)r->doms[k].bytes,
-                                dc, dc);
-                    }
-                    fputs("],\"peers\":[", f);
-                    for (uint8_t k = 0; k < r->npeer; k++) {
-                        uint8_t pb[16];
-                        int pfam = addr_parse_ip(r->peers[k].key, pb);
-                        uint32_t pconns = pfam ? stats_live_key_get(st,
-                            live_key(LK_APP_PEER, r->app_id, (uint8_t)pfam, pb,
-                                     NULL)) : 0;
-
-                        fprintf(f, "%s{\"peer\":\"%s\",\"bytes\":%llu,"
-                                "\"flows\":%u,\"conns\":%u",
-                                k ? "," : "", r->peers[k].key,
-                                (unsigned long long)r->peers[k].bytes,
-                                pconns, pconns);
-                        if (r->peers[k].loc[0]) {
-                            fputs(",\"loc\":", f);
-                            jsonq_puts(f, r->peers[k].loc);
-                        }
-                        fputc('}', f);
-                    }
-                    fputs("]}", f);
-                }
-                sec_close(f, g_adn, doc);
-                free(g_adrows);
-                g_adrows = NULL;
-                g_adn = 0;
-            }
-        }
         /* 流量详情总表：独立小节，避免改变旧 apps 的截断口径。行按最近
          * 活动排序，设备/域名计数来自累计关系表。 */
         if (g_approws && n_approws) {
@@ -4235,58 +3305,13 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
     }
 
     if (!what || !strcmp(what, "all") || !strcmp(what, "domains")) {
-        if (g_filter_on) {
-            /* 域名表没有设备维度（dev x domain 已取消，域名无界）。单 IP 视图
-             * 下输出全局域名是错的，宁可为空也不给假数据；要看域名走 dns 事件。 */
-            sec_open(f, "domains", doc, first);
-            sec_close(f, 0, doc);
-        } else {
+        if (!g_filter_on) {
+            /* 单 IP 视图下不输出全局域名。 */
             g_ndom = stats_domain_count(st);
             g_domrows = calloc(g_ndom ? g_ndom : 1, sizeof(*g_domrows));
             if (g_domrows) {
                 uint32_t n = 0;
                 stats_foreach_domain(st, collect_dom, &n);
-                qsort(g_domrows, n, sizeof(*g_domrows), cmp_dom);
-                sec_open(f, "domains", doc, first);
-                uint32_t lim = (uint32_t)topn < n ? (uint32_t)topn : n;
-                for (uint32_t i = 0; i < lim; i++) {
-                    fprintf(f, "%s{\"domain\":", i ? "," : "");
-                    jsonq_puts(f, g_domrows[i].domain);
-                    fprintf(f, ",\"app_id\":%u,\"hits\":%u,\"bytes\":%llu,"
-                           "\"last\":%lld",
-                           g_domrows[i].app_id, g_domrows[i].hits,
-                           (unsigned long long)g_domrows[i].bytes,
-                           (long long)(g_domrows[i].last_seen / 1000));
-                    /* 域名库归属的名称。面板的域名表在 app_id==0 时把它显示在
-                     * 「应用」列：用户访问 www.fortinet.com 后要能在概览的域名
-                     * 分布里直接看见「飞塔」，而不是只有进「域名库」标签翻树才
-                     * 找得到。字段只在该域名真的有域名库归属时出现，免得给
-                     * 每个域名行都加一个空串。 */
-                    if (g_url && g_domrows[i].url_idx) {
-                        const struct urlpack_ent *ue =
-                            urlpack_entry(g_url, g_domrows[i].url_idx - 1);
-                        if (ue && ue->name) {
-                            fputs(",\"url_name\":", f);
-                            jsonq_puts(f, ue->name);
-                        }
-                    }
-                    dom_hist_json(f, "peers", g_domrows[i].peers, st,
-                                  g_domrows[i].domain, 0);
-                    dom_hist_json(f, "devs", g_domrows[i].devs, st,
-                                  g_domrows[i].domain, 1);
-                    /* 域名表也要能显示"这条流走的哪家 CDN"：只在连接表里有
-                     * 这个字段时，面板的域名排行就只能空着。没装 CDN 库
-                     * （g_cdn 为空）时整段不出现，与 flows 段同一口径。 */
-                    if (g_cdn) {
-                        const char *cdn = cdn_lookup(g_cdn, g_domrows[i].domain);
-                        if (cdn) {
-                            fputs(",\"cdn\":", f);
-                            jsonq_puts(f, cdn);
-                        }
-                    }
-                    fputc('}', f);
-                }
-                sec_close(f, n, doc);
                 /* 流量详情总表（独立小节）。域名设备数用累计关系表，
                  * 不再受 dom_hist 的 10 个槽限制。 */
                 struct dom_row *sorted = calloc(n ? n : 1, sizeof(*sorted));
@@ -4336,11 +3361,8 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
 
     /* 域名库：按 name 汇总的「应用」段。引擎没挂域名库时整段不出现，
      * 面板据此隐藏域名库 UI。 */
-    if (g_url && (!what || !strcmp(what, "all") || !strcmp(what, "url"))) {
-        sec_open(f, "url", doc, first);
-        uint32_t nurl = emit_url_rows(f, st, topn);
-        sec_close(f, nurl, doc);
-    }
+    if (g_url && (!what || !strcmp(what, "all") || !strcmp(what, "url")))
+        emit_traffic_urls(f, st, first, doc);
 
     if (!what || !strcmp(what, "all") || !strcmp(what, "peers")) {
         struct peer_row *pr;
@@ -4351,27 +3373,6 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
             peers_collect_ctx ctx = { pr, &n, st };
             stats_foreach_peer(st, collect_peer, &ctx);
             qsort(pr, n, sizeof(*pr), cmp_peer);
-            sec_open(f, "peers", doc, first);
-            uint32_t lim = (uint32_t)topn < n ? (uint32_t)topn : n;
-            for (uint32_t i = 0; i < lim; i++) {
-                fprintf(f, "%s{\"dev\":\"%s\",\"peer\":\"%s\",\"app_id\":%u,"
-                       "\"flows\":%u,\"conns\":%u,\"in_bytes\":%llu,"
-                       "\"out_bytes\":%llu,\"last\":%lld,\"loc\":",
-                       i ? "," : "", pr[i].dev, pr[i].peer, pr[i].app,
-                       pr[i].conns, pr[i].conns,
-                       (unsigned long long)pr[i].in, (unsigned long long)pr[i].out,
-                       (long long)(pr[i].last_seen / 1000));
-                jsonq_puts(f, pr[i].loc);
-                if (pr[i].mac[0]) { fputs(",\"mac\":", f); jsonq_puts(f, pr[i].mac); }
-                if (pr[i].loc_src) { fputs(",\"loc_src\":", f); jsonq_puts(f, pr[i].loc_src); }
-                if (pr[i].loc_c[0]) { fputs(",\"cc\":", f); jsonq_puts(f, pr[i].loc_c); }
-                if (pr[i].loc_p[0]) { fputs(",\"cp\":", f); jsonq_puts(f, pr[i].loc_p); }
-                if (pr[i].loc_i[0]) { fputs(",\"isp\":", f); jsonq_puts(f, pr[i].loc_i); }
-                fputc('}', f);
-            }
-            /* 结构化区域字段单独输出（cc = country, cp = province）：
-             * 视图按区域聚合时用它，不用去切 loc 那串 */
-            sec_close(f, n, doc);
             /* 流量详情总表（独立小节）：按最近活动排序，字段仍是累计
              * peer_stat；总表上限由 total_max 控制，不动旧 peers 段。 */
             struct peer_row *sorted = calloc(n ? n : 1, sizeof(*sorted));
@@ -4385,10 +3386,11 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                 for (uint32_t i = 0; i < lim; i++) {
                     struct peer_row *r = &sorted[i];
                     fprintf(f, "%s{\"dev\":\"%s\",\"peer\":\"%s\","
-                               "\"app_id\":%u,\"flows\":%u,"
+                               "\"app_id\":%u,\"flows\":%u,\"conns\":%u,"
                                "\"in_bytes\":%llu,\"out_bytes\":%llu,"
                                "\"last\":%lld,\"loc\":",
                             i ? "," : "", r->dev, r->peer, r->app, r->flows,
+                            r->conns,
                             (unsigned long long)r->in,
                             (unsigned long long)r->out,
                             (long long)(r->last_seen / 1000));
@@ -4455,47 +3457,6 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
     }
 
     if (!what || !strcmp(what, "all") || !strcmp(what, "flows")) {
-        uint32_t nc = stats_conn_count(st);
-        g_connrows = calloc(nc ? nc : 1, sizeof(*g_connrows));
-        if (g_connrows) {
-            uint32_t n = 0;
-            stats_foreach_conn(st, collect_conn, &n);
-            qsort(g_connrows, n, sizeof(*g_connrows), cmp_conn);
-            sec_open(f, "flows", doc, first);
-            uint32_t lim = (uint32_t)topn < n ? (uint32_t)topn : n;
-            for (uint32_t i = 0; i < lim; i++) {
-                struct conn_row *r = &g_connrows[i];
-                const char *cdn = (g_cdn && r->domain[0])
-                    ? cdn_lookup(g_cdn, r->domain) : NULL;
-                char hb[24];
-                fmt_human(r->bytes, hb, sizeof(hb));
-                fprintf(f, "%s{\"dev\":\"%s\",\"peer\":\"%s\",\"sport\":%u,"
-                       "\"dport\":%u,\"proto\":%u,\"app_id\":%u,\"domain\":",
-                       i ? "," : "", r->dev, r->peer, r->sport, r->dport, r->proto,
-                       r->app);
-                jsonq_puts(f, r->domain);
-                fprintf(f, ",\"bytes\":%llu,\"bytes_h\":\"%s\",\"dur_ms\":%lld,"
-                       "\"last\":%lld,\"loc\":",
-                       (unsigned long long)r->bytes, hb, (long long)r->dur_ms,
-                       (long long)(r->last_seen / 1000));
-                jsonq_puts(f, r->loc);
-                if (r->mac[0]) { fputs(",\"mac\":", f); jsonq_puts(f, r->mac); }
-                if (r->loc_src) { fputs(",\"loc_src\":", f); jsonq_puts(f, r->loc_src); }
-                if (cdn) { fputs(",\"cdn\":", f); jsonq_puts(f, cdn); }
-                if (r->loc_c[0]) { fputs(",\"cc\":", f); jsonq_puts(f, r->loc_c); }
-                if (r->loc_p[0]) { fputs(",\"cp\":", f); jsonq_puts(f, r->loc_p); }
-                fputc('}', f);
-            }
-            sec_close(f, n, doc);
-            free(g_connrows);
-            g_connrows = NULL;
-        }
-    }
-
-    /* 实时连接明细：当前活跃流里按字节最大的前 N 条。与上面的 flows 段
-     * 字段完全一致，面板优先读这一段——「连接」页签、设备详情的连接明细、
-     * 端口/对端弹窗里的 Flows 小表都从它来。老快照没有这一段时仍退回 flows。 */
-    if (!what || !strcmp(what, "all") || !strcmp(what, "flows")) {
         uint32_t ln = stats_live_flow_count(st);
 
         if (ln) {
@@ -4505,40 +3466,6 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
 
                 for (uint32_t i = 0; i < ln; i++)
                     collect_conn(stats_live_flow_at(st, i), &n);
-                qsort(g_connrows, n, sizeof(*g_connrows), cmp_conn);
-                sec_open(f, "live_flows", doc, first);
-                uint32_t lim = (uint32_t)topn < n ? (uint32_t)topn : n;
-                for (uint32_t i = 0; i < lim; i++) {
-                    struct conn_row *r = &g_connrows[i];
-                    const char *cdn = (g_cdn && r->domain[0])
-                        ? cdn_lookup(g_cdn, r->domain) : NULL;
-                    char hb[24];
-
-                    fmt_human(r->bytes, hb, sizeof(hb));
-                    fprintf(f, "%s{\"dev\":\"%s\",\"peer\":\"%s\","
-                           "\"sport\":%u,\"dport\":%u,\"proto\":%u,"
-                           "\"app_id\":%u,\"domain\":",
-                           i ? "," : "", r->dev, r->peer, r->sport, r->dport,
-                           r->proto, r->app);
-                    jsonq_puts(f, r->domain);
-                    fprintf(f, ",\"bytes\":%llu,\"bytes_h\":\"%s\","
-                           "\"dur_ms\":%lld,\"last\":%lld,\"loc\":",
-                           (unsigned long long)r->bytes, hb,
-                           (long long)r->dur_ms,
-                           (long long)(r->last_seen / 1000));
-                    jsonq_puts(f, r->loc);
-                    if (r->mac[0]) { fputs(",\"mac\":", f); jsonq_puts(f, r->mac); }
-                    if (r->loc_src) { fputs(",\"loc_src\":", f); jsonq_puts(f, r->loc_src); }
-                    if (cdn) { fputs(",\"cdn\":", f); jsonq_puts(f, cdn); }
-                    if (r->loc_c[0]) { fputs(",\"cc\":", f); jsonq_puts(f, r->loc_c); }
-                    if (r->loc_p[0]) { fputs(",\"cp\":", f); jsonq_puts(f, r->loc_p); }
-                    fputc('}', f);
-                }
-                sec_close(f, n, doc);
-                /* 流量详情连接页专用：当前活跃流，按最近活动排序，独立的
-                 * total_max 截断；不掉旧的 live_flows（设备页/在线用户页仍
-                 * 按自己的 --top 口径读）。不含流量/时长，协议由页面纯文本
-                 * 显示。 */
                 qsort(g_connrows, n, sizeof(*g_connrows), cmp_conn_last);
                 sec_open(f, "traffic_live_flows", doc, first);
                 uint32_t tlim = (uint32_t)g_total_max < n
@@ -4547,13 +3474,17 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                     struct conn_row *r = &g_connrows[i];
                     const char *cdn = (g_cdn && r->domain[0])
                         ? cdn_lookup(g_cdn, r->domain) : NULL;
+
                     fprintf(f, "%s{\"dev\":\"%s\",\"peer\":\"%s\","
                                "\"sport\":%u,\"dport\":%u,\"proto\":%u,"
                                "\"app_id\":%u,\"domain\":",
                             i ? "," : "", r->dev, r->peer, r->sport, r->dport,
                             r->proto, r->app);
                     jsonq_puts(f, r->domain);
-                    fprintf(f, ",\"last\":%lld,\"loc\":",
+                    fprintf(f, ",\"bytes\":%llu,\"dur_ms\":%lld,"
+                               "\"last\":%lld,\"loc\":",
+                            (unsigned long long)r->bytes,
+                            (long long)r->dur_ms,
                             (long long)(r->last_seen / 1000));
                     jsonq_puts(f, r->loc);
                     if (r->mac[0]) { fputs(",\"mac\":", f); jsonq_puts(f, r->mac); }
@@ -4570,16 +3501,6 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
         }
     }
 
-    /* 分组计数：行数照旧截断，但「设备数/连接数/流量」是全量的。
-     * 放在 flows 之后，输出顺序对读端没有影响。 */
-    if (!what || !strcmp(what, "all") || !strcmp(what, "domain_stat"))
-        aggr_emit(f, st, topn, AGGR_DOMAIN, "domain_stat", "domain", first, doc);
-    if (!what || !strcmp(what, "all") || !strcmp(what, "isp_stat"))
-        aggr_emit(f, st, topn, AGGR_ISP, "isp_stat", "isp", first, doc);
-    if (!what || !strcmp(what, "all") || !strcmp(what, "cc_stat"))
-        aggr_emit(f, st, topn, AGGR_CC, "cc_stat", "cc", first, doc);
-    if (!what || !strcmp(what, "all") || !strcmp(what, "port_stat"))
-        aggr_emit(f, st, topn, AGGR_PORT, "port_stat", "port", first, doc);
 }
 
 static void report(struct stats *st, const char *what, int topn, int json)
@@ -4633,7 +3554,7 @@ static int report_doc_write_devices(const char *path, struct stats *st,
     report_fp(f, st, "devices", topn, 1, &first);
     g_devices_full = old_full;
 
-    /* 合并后的行数，不是 --top 截断后的条数：面板要拿它判断"是不是全量" */
+    /* 合并后的行数：面板要拿它判断"是不是全量" */
     fprintf(f, ",\"devices_total\":%u}\n", (unsigned)g_dev_rows_total);
 
     if (fclose(f) != 0) {
@@ -4919,7 +3840,7 @@ static int report_doc_write(const char *path, struct stats *st, int topn)
     if (write_facts_file(path, st, seq) != 0)
         LOGE("事实明细输出失败: %s", path);
 
-    /* 设备段先写：status.json 里的 dev_apps/peers/flows 行要带 MAC，而 MAC
+    /* 设备段先写：status.json 里的带设备维度行要带 MAC，而 MAC
      * 是在设备段（collect_dev）里解析并记进记忆的。先写设备段，同一份报告内
      * 的这三段就能用上刚解析出来的值，不用等下一次。 */
     {
@@ -4994,10 +3915,9 @@ static int report_doc_write(const char *path, struct stats *st, int topn)
      * 面板据此提示，不用让人去翻 stderr。 */
     fprintf(f, ",\"geoip\":%d", g_geoip ? geoip_set_count(g_geoip) : 0);
     fprintf(f, ",\"geo_rules\":%d", g_pol ? pol_geo_rules(g_pol) : 0);
-    /* 每节最多输出多少条（--top）。面板要拿它说"最多 N 名"，而 N 是上限
+    /* 每节最多输出多少条。面板要拿它说"最多 N 名"，而 N 是上限
      * 不是当前条数——只有一条流时按实际条数写会变成"最多 1 名"，看着像
      * 引擎把上限压到了 1。 */
-    fprintf(f, ",\"top\":%d", topn);
     fprintf(f, ",\"detail_max\":%d", g_detail_max);
     fprintf(f, ",\"total_max\":%d", g_total_max);
     fprintf(f, ",\"fact_capacity\":%u",
@@ -11088,7 +10008,7 @@ int main(int argc, char **argv)
     const char *rules_path = NULL;
     const char *rulepack_path = NULL;
     const char *userpack_path = NULL;
-    int duration = 0, topn = 100, json = 0;
+    int duration = 0, topn = 0, json = 0;
     const char *show = "all";
     const char *out_path = NULL;
     const char *host = NULL;
@@ -11112,7 +10032,7 @@ int main(int argc, char **argv)
 
     if (parse_args(argc, argv, &o, &rules_path, &rulepack_path,
                    &userpack_path,
-                   &duration, &topn,
+                   &duration,
                    &json, &show, &n_geoip, &out_path, &host,
                    &arp_path, &lease_path, &persist_path, &series_interval,
                    &series_keep,
