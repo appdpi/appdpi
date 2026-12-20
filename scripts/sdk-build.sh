@@ -2,7 +2,7 @@
 # 在 OpenWrt 官方 SDK 容器里编译插件包。**这个脚本只在 SDK 容器内运行**，
 # 由 .github/workflows/build-packages.yml 调用；本地请用 scripts/build-plugin.sh。
 #
-# 用法：sdk-build.sh <源码根> <产物目录> [common|core|all]
+# 用法：sdk-build.sh <源码根> <产物目录> [common|core|all] [目标架构]
 #   源码根  必须已经挂进容器，且路径与宿主一致（APPDFI_SRC_DIR 要用它）
 #   产物目录 也必须在挂载范围内，编出来的 .ipk/.apk 会集中拷到这里
 #   mode    common=通用包（x86 SDK）；core=核心包（目标平台 SDK）；
@@ -18,6 +18,9 @@ set -eu
 SRC="${1:?用法: $0 <源码根> <产物目录> [common|core|all]}"
 OUT="${2:?用法: $0 <源码根> <产物目录> [common|core|all]}"
 MODE="${3:-all}"
+# 可选：目标架构（如 riscv64_generic）。25.12 的 apk 文件名可能不带架构；
+# 核心包必须保留平台区分，否则 release 聚合时同名文件会互相覆盖。
+TARGET_ARCH="${4:-}"
 
 case "$MODE" in
 common|core|all) ;;
@@ -112,8 +115,19 @@ mkdir -p "$OUT"
 n=0
 collect() {
     for f in $(find bin/packages -type f \( "$@" \) 2>/dev/null); do
-        cp -f "$f" "$OUT/"
-        printf '    %s  %s\n' "$(du -h "$f" | cut -f1)" "$(basename "$f")"
+        name=$(basename "$f")
+        if [ "$MODE" = core ] && [ -n "$TARGET_ARCH" ]; then
+            case "$name" in
+                appdpi-*.apk)
+                    case "$name" in
+                        *-"$TARGET_ARCH"*.apk) ;;
+                        *) name="${name%.apk}-${TARGET_ARCH}.apk" ;;
+                    esac
+                    ;;
+            esac
+        fi
+        cp -f "$f" "$OUT/$name"
+        printf '    %s  %s\n' "$(du -h "$f" | cut -f1)" "$name"
         n=$((n + 1))
     done
 }

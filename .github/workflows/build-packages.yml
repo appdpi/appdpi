@@ -200,14 +200,14 @@ jobs:
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
             -w /builder \
             "ghcr.io/openwrt/sdk:${{ matrix.arch }}-${{ matrix.sdk }}" \
-            /bin/sh -c "bash setup.sh && exec /bin/sh '$GITHUB_WORKSPACE/scripts/sdk-build.sh' '$GITHUB_WORKSPACE' '$GITHUB_WORKSPACE/.ci-dist' core"
+            /bin/sh -c "bash setup.sh && exec /bin/sh '$GITHUB_WORKSPACE/scripts/sdk-build.sh' '$GITHUB_WORKSPACE' '$GITHUB_WORKSPACE/.ci-dist' core '${{ matrix.arch }}'"
           sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE/.ci-dist"
 
       - name: 检查核心产物
         run: |
           set -eu
           ls -lah .ci-dist
-          ls .ci-dist/appdpi_*.${{ matrix.pkg_ext }} >/dev/null 2>&1
+          ls .ci-dist/appdpi*.${{ matrix.pkg_ext }} >/dev/null 2>&1
 
       - name: 上传核心产物
         uses: actions/upload-artifact@v4
