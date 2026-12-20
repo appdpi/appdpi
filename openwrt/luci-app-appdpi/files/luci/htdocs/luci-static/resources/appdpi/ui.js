@@ -3268,6 +3268,29 @@ function appCell(doc, names, appId, urlInfo) {
 	return trafficAppCell(doc, names, appId, urlName || null);
 }
 
+/* 应用名与域名库名共用同一种链接节点。 */
+function appLinkNode(label, onClick) {
+	const attrs = { 'href': 'javascript:void(0)' };
+	if (onClick)
+		attrs.click = function (ev) {
+			if (ev && ev.preventDefault)
+				ev.preventDefault();
+			return onClick();
+		};
+	return E('a', attrs, [ String(label) ]);
+}
+
+function urlAppCell(name, cat, onClick) {
+	return appLinkNode(name, onClick);
+}
+
+/* 域名库是否在这次快照里真正生效。来源列、同名合并都只看这一个判据：
+ * 没装数据包或设置里关掉时，traffic_urls 为空，页面不该多出任何“域名库”
+ * 痕迹（文档 docs/architecture.md）。 */
+function urlLibOn(doc) {
+	return !!(doc && doc.meta && doc.meta.url_lib === 'ok');
+}
+
 /* ---------- 域名库条目：与应用完全对标 ----------
  *
  * 域名库补判出来的名称（如「飞塔」）没有应用号，进不了规则库的应用清单，

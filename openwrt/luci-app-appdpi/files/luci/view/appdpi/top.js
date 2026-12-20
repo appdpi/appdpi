@@ -343,7 +343,7 @@ return view.extend({
 							String(f.sport || 0) + ' → ',
 							portCell(doc, f.dport)
 						])),
-						E('td', { 'class': 'td' }, [ aui.trafficAppCell(doc, names, f.app_id) ]),
+						E('td', { 'class': 'td' }, [ aui.trafficAppCell(doc, names, f.app_id, f.url_name) ]),
 						E('td', { 'class': 'td' }, [ aui.trafficDomainCell(doc, f.domain) ]),
 						E('td', { 'class': 'td' }, [ f.cdn || '-' ]),
 						aui.num(aui.ago(f.last), f.last)

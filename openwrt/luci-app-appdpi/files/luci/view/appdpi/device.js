@@ -503,7 +503,7 @@ return view.extend({
 				/* 应用列：域名库补判出来的站点没有 app_id，用域名反查中文名，
 				 * 否则这里只有「-」，用户看不到「飞塔」这类识别结果。 */
 				cell(aui.appCell(doc, names, f.app_id,
-					aui.urlNameForDomain(doc, f.domain) || undefined)),
+					f.url_name || aui.urlNameForDomain(doc, f.domain) || undefined)),
 				cell(aui.domainCell(doc, f.domain)),
 				/* CDN 归属：没有 CDN 库、或这个域名不属于任何 CDN 时印 "-" */
 				cell(f.cdn || '-'),

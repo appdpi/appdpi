@@ -3474,7 +3474,17 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                     struct conn_row *r = &g_connrows[i];
                     const char *cdn = (g_cdn && r->domain[0])
                         ? cdn_lookup(g_cdn, r->domain) : NULL;
+                    const char *url_name = NULL;
 
+                    if (!r->app && r->domain[0] && g_url) {
+                        int32_t ui = urlpack_match(g_url, r->domain);
+                        if (ui >= 0) {
+                            const struct urlpack_ent *ue =
+                                urlpack_entry(g_url, (uint32_t)ui);
+                            if (ue && ue->name)
+                                url_name = ue->name;
+                        }
+                    }
                     fprintf(f, "%s{\"dev\":\"%s\",\"peer\":\"%s\","
                                "\"sport\":%u,\"dport\":%u,\"proto\":%u,"
                                "\"app_id\":%u,\"domain\":",
@@ -3488,6 +3498,7 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                             (long long)(r->last_seen / 1000));
                     jsonq_puts(f, r->loc);
                     if (r->mac[0]) { fputs(",\"mac\":", f); jsonq_puts(f, r->mac); }
+                    if (url_name) { fputs(",\"url_name\":", f); jsonq_puts(f, url_name); }
                     if (r->loc_src) { fputs(",\"loc_src\":", f); jsonq_puts(f, r->loc_src); }
                     if (cdn) { fputs(",\"cdn\":", f); jsonq_puts(f, cdn); }
                     if (r->loc_c[0]) { fputs(",\"cc\":", f); jsonq_puts(f, r->loc_c); }
