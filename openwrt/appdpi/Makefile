@@ -148,15 +148,15 @@ define Package/appdpi/postinst
 # 自定义到其他位置的配置不动。
 if command -v uci >/dev/null 2>&1; then
 	for key in rulepack urlpack; do
-		old=$(uci -q get appdpi.main.$key 2>/dev/null) || old=""
-		case "$old" in
+		old=$$(uci -q get appdpi.main.$$key 2>/dev/null) || old=""
+		case "$$old" in
 			*/panabit.*|*/panalog.*)
-				new=$(printf '%s' "$old" | sed -e 's#/panabit\.#/appdpi.#' -e 's#/panalog\.#/appdpi.#')
-				[ -n "$new" ] && uci set "appdpi.main.$key=$new"
+				new=$$(printf '%s' "$$old" | sed -e 's#/panabit\.#/appdpi.#' -e 's#/panalog\.#/appdpi.#')
+				[ -n "$$new" ] && uci set "appdpi.main.$$key=$$new"
 				;;
 		esac
 	done
-	if [ -n "$(uci changes appdpi 2>/dev/null)" ]; then
+	if [ -n "$$(uci changes appdpi 2>/dev/null)" ]; then
 		uci commit appdpi >/dev/null 2>&1 || true
 	fi
 fi
