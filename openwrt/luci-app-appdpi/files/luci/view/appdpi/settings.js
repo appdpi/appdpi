@@ -75,7 +75,10 @@ const ENGINE = [
 	[ 'main', 'snaplen', '2048', _('Maximum bytes read from each packet for inspection. The default 2048 fits almost every network. With jumbo frames (MTU 9000) raise it above 9000, otherwise packets are truncated and cannot be identified.'), true ],
 	[ 'main', 'max_flows', '0', _('Maximum number of connections tracked at once. Leave 0 (recommended) to size it from available memory, about 1/8 of RAM within 16384-262144. Raise it only if the flow-table eviction count on the overview page keeps growing.'), true ],
 	[ 'main', 'idle', '0', _('How long an idle connection stays in the flow table, in seconds. Leave 0 (recommended) for per-protocol values: TCP 1200, UDP 200. A number here applies to both protocols.'), true ],
-	[ 'main', 'top', '100', _('Rows the engine keeps for applications, domains, peers and connections; the overview, pop-ups and detail pages share them. Default 100; anything beyond this count is truncated, and values above 200 are not recommended for the reason given above.'), true ],
+	[ 'main', 'top', '100', _('Legacy page row cap for the older data sections. The traffic detail page uses the separate total/detail limits below. Default 100; values above 200 are not recommended.'), true ],
+	[ 'main', 'total_max', '200', _('Maximum rows on each traffic detail total table. Sorted by recent activity; default 200, allowed 1-1000. This is a display limit, not the fact-store capacity.'), true ],
+	[ 'main', 'detail_max', '32', _('Maximum rows in each popup sub-table of the traffic detail page. Default 32, allowed 1-1000; the popup still reports the total number of matching rows.'), true ],
+	[ 'main', 'fact_cap', '4096', _('Fact-store capacity: how many recent flow relationships are retained for popup history. Default 4096, allowed 256-65536. This is separate from the display limits above and only affects traffic-detail popups.'), true ],
 	[ 'main', 'report', '5', _('How often the engine updates its statistics, in seconds. Default 5. The pages show whatever was written last, so a larger value makes the numbers lag behind; a smaller value is more current but costs more CPU.'), true ],
 ];
 
@@ -439,7 +442,10 @@ return view.extend({
 					: it[1] === 'max_flows' ? _('Max Flows')
 					: it[1] === 'snaplen' ? _('Capture Snap Length')
 					: it[1] === 'idle' ? _('Flow Idle Timeout (seconds)')
-					: it[1] === 'top' ? _('Detail Data Entries')
+					: it[1] === 'top' ? _('Legacy Detail Data Entries')
+					: it[1] === 'total_max' ? _('Traffic Detail Total Rows')
+					: it[1] === 'detail_max' ? _('Popup Detail Rows')
+					: it[1] === 'fact_cap' ? _('Fact Set Capacity')
 					: it[1] === 'report' ? _('Statistics Update Interval (seconds)')
 					: it[1] === 'output' ? _('Status Snapshot Directory')
 					: it[1] === 'rulepack' ? _('Rulepack Path')
