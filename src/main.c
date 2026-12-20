@@ -3159,6 +3159,10 @@ static void live_recount(struct stats *st, struct flow_table *ft)
 {
     if (!ft)
         return;
+    /* 实时连接 top-N 是每拍的投影，不是跨拍累积的窗口。原先没有清空，
+     * 同一条流会在每份快照里再入堆一次，连接页于是出现完全相同的重复行，
+     * 已结算的流也会留在“活跃连接”里。 */
+    stats_live_flow_reset(st);
     stats_fact_begin(st);
     flow_foreach(ft, live_count_flow, st);
     stats_fact_end(st);

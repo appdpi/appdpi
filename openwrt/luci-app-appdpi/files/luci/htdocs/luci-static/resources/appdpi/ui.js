@@ -318,7 +318,7 @@ function loadSnapshot(fsmod) {
 /* 事实集是最近流关系的运行期镜像（facts.jsonl），与 status 同一拍写出。
  * 弹窗打开时按需读取、缓存到同一个 meta.seq；不把所有明细塞进 status，
  * 也不让每个页面各自从 flows 窗口拼。 */
-let factsCache = { seq: null, rows: null };
+let factsCache = { seq: null, fileSeq: null, rows: null };
 
 function factsSeq(doc) {
 	const m = doc && doc.meta;
@@ -330,7 +330,7 @@ function loadFacts(doc) {
 	if (factsCache.rows && factsCache.seq === seq)
 		return Promise.resolve(factsCache.rows);
 	return paths().then(function(p) {
-		return fetchDoc(p.facts, { timeout: 5000 });
+		return fetchDoc(p.facts, { timeout: 15000 });
 	}).then(function(r) {
 		if (!r || !r.ok)
 			return null;
@@ -342,8 +342,9 @@ function loadFacts(doc) {
 				return;
 			try {
 				const o = JSON.parse(t);
-				/* 第一行是元信息；弹窗只接受与 status 同一拍的 facts，
-				 * 不把两个 seq 的设备/对端拼在一起。 */
+				/* 第一行是元信息。facts 与 status 由同一采集循环先后写出，
+				 * 页面刷新与弹窗打开之间可能正好跨过一拍；此时取较新的
+				 * facts，不能用旧的窗口明细兜底而出现两套数据。 */
 				if (o && o.flow_id == null && o.seq != null)
 					fileSeq = String(o.seq);
 				else if (o && o.dev != null && o.peer != null && o.flow_id != null)
@@ -352,9 +353,7 @@ function loadFacts(doc) {
 				/* 坏行不拖垮整个弹窗；下一条正常行仍可显示 */
 			}
 		});
-		if (seq && fileSeq && fileSeq !== seq)
-			return null;
-		factsCache = { seq: seq, rows: rows };
+		factsCache = { seq: seq, fileSeq: fileSeq, rows: rows };
 		return rows;
 	}, function() { return null; });
 }
@@ -436,7 +435,7 @@ function factTable(doc, label, headers, list, cells, limit) {
 	return out;
 }
 
-function factSummary(rows, shownRows) {
+function factSummary(rows) {
 	let total = 0, last = 0;
 	(rows || []).forEach(function(f) {
 		total += factBytes(f);
@@ -444,14 +443,7 @@ function factSummary(rows, shownRows) {
 	});
 	return _('Flows') + ': ' + String((rows || []).length) + ' · ' +
 		_('Traffic') + ' ' + fmtBytes(total) + ' · ' +
-		_('Last Activity') + ' ' + fmtAgo(last) +
-		(rows && rows.length > shownRows.length
-			? ' · ' + _('Showing the newest') + ' ' + String(shownRows.length)
-			: '');
-}
-
-function factHeadCount(rows, limit) {
-	return (rows || []).slice(0, limit).length;
+		_('Last Activity') + ' ' + fmtAgo(last);
 }
 
 function factModalOpen(title, blocks) {
@@ -466,6 +458,17 @@ function factClose() {
 	ui.hideModal();
 }
 
+/* 新引擎才有事实集；没有事实集的旧引擎才退回旧的窗口明细弹窗。 */
+function factsSupported(doc) {
+	return !!(doc && doc.meta && doc.meta.fact_count != null);
+}
+
+function factUnavailable() {
+	factModalOpen(_('Traffic details'), [
+		E('p', {}, [ _('The detail snapshot is unavailable. Refresh the page.') ])
+	]);
+}
+
 /* 流量详情专用模态框：不修改 appDetailModal / peerDetailModal /
  * domainDetailModal 等共享函数，避免设备、在线用户、日志页被牵连。 */
 function trafficAppDetailModal(doc, appId, urlName, opts) {
@@ -473,6 +476,10 @@ function trafficAppDetailModal(doc, appId, urlName, opts) {
 	opts = opts || {};
 	return loadFacts(doc).then(function(rows) {
 		if (!rows) {
+			if (factsSupported(doc)) {
+				factUnavailable();
+				return;
+			}
 			if (opts.fallback !== false)
 				return appDetailModal(doc, appId, opts.url ? opts : undefined);
 			return null;
@@ -497,7 +504,7 @@ function trafficAppDetailModal(doc, appId, urlName, opts) {
 		const devs = factAgg(list, function(f) { return f.mac || f.dev; });
 		const domains = factAgg(list, function(f) { return f.domain; });
 		const peers = factAgg(list, function(f) { return f.peer; });
-		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list, list.slice(0, limit)) ]) ];
+		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
 		blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
 			[ _('Device'), _('Hostname'), _('Flows'), _('Traffic'), _('Last Activity') ],
 			devs, function(u) {
@@ -533,6 +540,10 @@ function trafficDomainDetailModal(doc, domain) {
 	doc = doc || {};
 	return loadFacts(doc).then(function(rows) {
 		if (!rows) {
+			if (factsSupported(doc)) {
+				factUnavailable();
+				return;
+			}
 			domainDetailModal(doc, domain);
 			return;
 		}
@@ -548,7 +559,7 @@ function trafficDomainDetailModal(doc, domain) {
 		const peers = factAgg(list, function(f) { return f.peer; });
 		const apps = factAgg(list, function(f) { return String(f.app_id || 0); });
 		const names = buildAppNames(doc);
-		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list, list.slice(0, limit)) ]) ];
+		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
 		blocks.push.apply(blocks, factTable(doc, _('Peers for this domain'),
 			[ _('Peer'), _('Location'), _('Flows'), _('Traffic'), _('Last Activity') ],
 			peers, function(p) {
@@ -575,6 +586,10 @@ function trafficPeerDetailModal(doc, ip) {
 	doc = doc || {};
 	return loadFacts(doc).then(function(rows) {
 		if (!rows) {
+			if (factsSupported(doc)) {
+				factUnavailable();
+				return;
+			}
 			peerDetailModal(doc, ip);
 			return;
 		}
@@ -590,7 +605,7 @@ function trafficPeerDetailModal(doc, ip) {
 		const apps = factAgg(list, function(f) { return String(f.app_id || 0); });
 		const doms = factAgg(list, function(f) { return f.domain; });
 		const names = buildAppNames(doc);
-		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list, list.slice(0, limit)) ]) ];
+		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
 		blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
 			[ _('Device'), _('Hostname'), _('Flows'), _('Traffic'), _('Last Activity') ],
 			devs, function(u) {
@@ -618,6 +633,10 @@ function trafficPortDetailModal(doc, port) {
 	const p = Number(port) || 0;
 	return loadFacts(doc).then(function(rows) {
 		if (!rows) {
+			if (factsSupported(doc)) {
+				factUnavailable();
+				return;
+			}
 			portDetailModal(doc, port);
 			return;
 		}
@@ -633,7 +652,7 @@ function trafficPortDetailModal(doc, port) {
 		const peers = factAgg(list, function(f) { return f.peer; });
 		const devs = factAgg(list, function(f) { return f.mac || f.dev; });
 		const names = buildAppNames(doc);
-		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list, list.slice(0, limit)) ]) ];
+		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
 		blocks.push.apply(blocks, factTable(doc, _('Applications'),
 			[ _('Application'), _('Flows'), _('Traffic'), _('Last Activity') ],
 			apps, function(a) {
@@ -693,7 +712,7 @@ function trafficGroupDetailModal(doc, label, kind) {
 		}
 		const limit = factLimit(doc);
 		const peers = factAgg(list, function(f) { return f.peer; });
-		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list, list.slice(0, limit)) ]) ];
+		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
 		blocks.push.apply(blocks, factTable(doc, _('Peers'),
 			[ _('Peer address'), _('Location'), _('Flows'), _('Traffic'), _('Last Activity') ],
 			peers, function(p) {

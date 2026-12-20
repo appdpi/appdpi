@@ -2470,3 +2470,7 @@ msgstr "弹窗明细行数"
 
 msgid "Fact Set Capacity"
 msgstr "事实集容量"
+
+msgid "The detail snapshot is unavailable. Refresh the page."
+msgstr "明细快照暂时不可用，请刷新页面。"
+
