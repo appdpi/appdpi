@@ -53,6 +53,10 @@ make
 
 介绍如何将本仓库作为本地软件包接入 OpenWrt 源码树、生成 LuCI 应用清单、在 menuconfig 中选为内置软件包并编译固件。详见 [docs/openwrt-firmware.md](docs/openwrt-firmware.md)。
 
+## 界面截图
+
+LuCI 管理面板的界面截图见 [screenshots/](screenshots/)。
+
 ## 数据外发至 applog
 
 `appdpi` 可以将设备、应用、域名、对端、连接与 DNS 等日志通过 HTTP 批量投递发送到自托管日志平台 [applog](https://github.com/appdpi/applog)。applog 的部署、入库令牌获取、appdpi LuCI 设置、spool 队列与验证方式见 [docs/applog.md](docs/applog.md)。
@@ -66,6 +70,7 @@ rules/          随仓库提供的规则库与域名库文本数据
 scripts/        构建、CI 数据准备与运行期数据更新脚本
 tools/          构建辅助脚本（应用清单导出、CDN 数据转换、应用裁剪）
 docs/            面向用户与开发者的文档
+screenshots/    LuCI 面板界面截图
 .github/        GitHub Actions 工作流
 ```
 
