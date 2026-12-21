@@ -207,6 +207,9 @@ void flow_reasm_free(struct flow *f);
 /* 重组块池的全局上限（块数 × 4 KB 就是重组的最大内存占用）。
  * 由 flow_table_new 按流表容量设定，供测试与状态输出核对。 */
 uint32_t flow_reasm_cap(void);
+/* 释放当前闲置的重组块（不影响活跃流持有的块），返回释放块数。
+ * 仅在采集线程调用；用于内存上限触发时回收缓存。 */
+uint32_t flow_reasm_trim(void);
 
 /* 启用/重建老化时间轮。ttl 应与 flow_expire_proto 的入参一致；
  * 返回 0 成功，-1 表示内存不足或 ttl 超出可覆盖范围（此时老化退化为

@@ -190,6 +190,30 @@ static uint32_t next_pow2(uint32_t v)
  *
  * 读不到 /proc/meminfo 的平台（非 Linux）返回默认值：没有依据时不要瞎猜。
  */
+static uint32_t flow_max_from_bytes(unsigned long long bytes)
+{
+    unsigned long long n = bytes / sizeof(struct flow);
+
+    if (n < APPDFI_MIN_FLOWS)
+        n = APPDFI_MIN_FLOWS;
+    if (n > APPDFI_MAX_FLOWS)
+        n = APPDFI_MAX_FLOWS;
+    unsigned long long r = 1;
+    while (r * 2 <= n)
+        r *= 2;
+    return (uint32_t)r;
+}
+
+uint32_t flow_auto_max_for_mb(unsigned int mb)
+{
+    unsigned long long bytes;
+
+    if (mb == 0)
+        return flow_auto_max();
+    bytes = (unsigned long long)mb * 1024ull * 1024ull / 8ull;
+    return flow_max_from_bytes(bytes);
+}
+
 uint32_t flow_auto_max(void)
 {
     /* 测试用：把 meminfo 指到构造的文件上，才验证得了"128 MB 设备取多少"。
@@ -208,16 +232,7 @@ uint32_t flow_auto_max(void)
     if (kb == 0)
         return APPDFI_MAX_FLOWS;
     unsigned long long bytes = kb * 1024ull / 8;
-    unsigned long long n = bytes / sizeof(struct flow);
-    if (n < APPDFI_MIN_FLOWS)
-        n = APPDFI_MIN_FLOWS;
-    if (n > APPDFI_MAX_FLOWS)
-        n = APPDFI_MAX_FLOWS;
-    /* 向下取整到 2 的幂，让 nbuckets 也正好是 2 的幂 */
-    unsigned long long r = 1;
-    while (r * 2 <= n)
-        r *= 2;
-    return (uint32_t)r;
+    return flow_max_from_bytes(bytes);
 }
 
 /* ---- 重组块池 --------------------------------------------------------
@@ -787,6 +802,21 @@ static void reasm_block_put(uint8_t *p)
 uint32_t flow_reasm_cap(void)
 {
     return g_reasm_cap;
+}
+
+uint32_t flow_reasm_trim(void)
+{
+    uint32_t n = 0;
+
+    while (g_reasm_pool_n) {
+        g_reasm_pool_n--;
+        free(g_reasm_pool[g_reasm_pool_n]);
+        g_reasm_pool[g_reasm_pool_n] = NULL;
+        if (g_reasm_pool_total)
+            g_reasm_pool_total--;
+        n++;
+    }
+    return n;
 }
 
 int flow_reasm_append(struct flow *f, const uint8_t *data, uint32_t len, uint32_t seq)

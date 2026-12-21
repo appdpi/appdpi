@@ -222,6 +222,8 @@ static void usage(const char *prog)
             "  --fact-cap <N>     事实集容量（默认 4096，范围 256..65536）\n"
             "  --detail-max <N>   弹窗子表最多显示 N 行（默认 32，范围 1..1000）\n"
             "  --total-max <N>    流量详情总表最多显示 N 行（默认 200，范围 1..1000）\n"
+            "  --memory-max <MB>  内存软上限（默认 0=关闭，范围 0..65536）。超过时回收\n"
+            "                     GeoIP 文件页缓存与闲置重组块；也用于自动选取流表容量\n"
             "  --report <秒>      在线抓包时每 N 秒输出一次快照（默认 0=只在退出时输出）\n"
             "  --async-ctl <0|1>  1=周期报告与执行下发在控制线程里跑，采集线程只发布\n"
             "                     快照（默认 0，退回单线程；需要 --out 与 --report）\n"
@@ -309,6 +311,9 @@ static int g_fact_cap = FACTS_DEFAULT_CAP;
  * 它们只影响视图，存储容量由 fact_cap 决定。 */
 static int g_detail_max = 32;
 static int g_total_max = 200;
+/* 内存软上限（MB），0=关闭。超过时回收 GeoIP 文件页/闲置重组块；
+ * 同时作为自动流表容量的预算依据（显式 --max-flows 仍优先）。 */
+static int g_memory_max_mb;
 /* 各流量详情总表的完整行数，供顶栏/表脚显示“显示前 N / 共 M”。 */
 static uint32_t g_tc_apps, g_tc_domains, g_tc_peers, g_tc_ports;
 static uint32_t g_tc_regions, g_tc_isps;
@@ -355,6 +360,7 @@ static int parse_args(int argc, char **argv, struct collector_opts *o,
                           !strcmp(a, "--fact-cap") ||
                           !strcmp(a, "--detail-max") ||
                           !strcmp(a, "--total-max") ||
+                          !strcmp(a, "--memory-max") ||
                           !strcmp(a, "--devices") ||
                           !strcmp(a, "--report") || !strcmp(a, "--async-ctl") ||
                           !strcmp(a, "--show") ||
@@ -492,6 +498,14 @@ static int parse_args(int argc, char **argv, struct collector_opts *o,
                         (unsigned)APPDFI_MIN_FLOWS, (unsigned)APPDFI_MAX_FLOWS);
                 return -1;
             }
+        }
+        else if (!strcmp(a, "--memory-max")) {
+            int n = atoi(v);
+            if (n < 0 || n > 65536) {
+                fprintf(stderr, "--memory-max 取值范围 0..65536 MB（0 表示关闭）\n");
+                return -1;
+            }
+            g_memory_max_mb = n;
         }
         else if (!strcmp(a, "--json")) {
             if (*out_path) {
@@ -3931,6 +3945,7 @@ static int report_doc_write(const char *path, struct stats *st, int topn)
      * 引擎把上限压到了 1。 */
     fprintf(f, ",\"detail_max\":%d", g_detail_max);
     fprintf(f, ",\"total_max\":%d", g_total_max);
+    fprintf(f, ",\"memory_max_mb\":%d", g_memory_max_mb);
     fprintf(f, ",\"fact_capacity\":%u",
             (unsigned)facts_capacity(stats_facts(st)));
     fprintf(f, ",\"fact_count\":%u",
@@ -7503,9 +7518,42 @@ static void netseg_refresh(void)
     netseg_reload(NULL, NULL);
 }
 
+/* 内存上限的运行时回收：只在采集线程（exec 的 200ms 节拍）里跑，避免和
+ * 流表/统计/GeoIP 的使用线程并发。超过上限时先丢文件页缓存和闲置重组块；
+ * 仍超过时按 60 秒限频告警，不做强制丢弃活流/规则库这种破坏性动作。 */
+static void memory_guard(void)
+{
+    static int64_t last_check_ms;
+    static int64_t last_warn_ms;
+
+    if (g_memory_max_mb <= 0)
+        return;
+    int64_t now = appdpi_mono_ms();
+    if (last_check_ms && now - last_check_ms < 5000)
+        return;
+    last_check_ms = now;
+
+    unsigned long limit_kb = (unsigned long)g_memory_max_mb * 1024UL;
+    unsigned long before = self_rss_kb();
+    if (!before || before <= limit_kb)
+        return;
+    int geo_dbs = g_geoip ? geoip_set_drop_cache(g_geoip) : 0;
+    uint32_t blocks = flow_reasm_trim();
+    unsigned long after = self_rss_kb();
+    if (after > limit_kb &&
+        (!last_warn_ms || now - last_warn_ms >= 60000)) {
+        last_warn_ms = now;
+        fprintf(stderr,
+                "W: 内存占用 %lu KB 超过上限 %d MB；回收后 %lu KB"
+                "（GeoIP %d 个库，重组块 %u 个）\n",
+                before, g_memory_max_mb, after, geo_dbs, blocks);
+    }
+}
+
 static void exec_tick_cb(void *ud)
 {
     (void)ud;
+    memory_guard();
     /* 有控制线程时批次由它排空（exec_apply 内部按批 flush）；这里再 flush
      * 一次就是两条下发路径并行，虽然锁住了不会崩，但没有意义 */
     if (g_exec && !g_ctl)
@@ -10193,10 +10241,18 @@ int main(int argc, char **argv)
     /* 流表容量：显式给了就用给的，否则按可用内存定。
      * 设备视图的槽位跟着流表走（1/8），两者比例保持与原设计一致。 */
     if (o.max_flows <= 0) {
-        o.max_flows = flow_auto_max();
-        LOGI("流表容量未指定，按可用内存定为 %d 槽（约 %zu MB）",
-             o.max_flows,
-             (size_t)o.max_flows * sizeof(struct flow) / (1024 * 1024));
+        if (g_memory_max_mb > 0) {
+            o.max_flows = (int)flow_auto_max_for_mb(
+                (unsigned)g_memory_max_mb);
+            LOGI("流表容量按内存上限 %d MB 定为 %d 槽（约 %zu MB）",
+                 g_memory_max_mb, o.max_flows,
+                 (size_t)o.max_flows * sizeof(struct flow) / (1024 * 1024));
+        } else {
+            o.max_flows = flow_auto_max();
+            LOGI("流表容量未指定，按可用内存定为 %d 槽（约 %zu MB）",
+                 o.max_flows,
+                 (size_t)o.max_flows * sizeof(struct flow) / (1024 * 1024));
+        }
     }
 
     struct stats *st = stats_new((uint32_t)o.max_flows / 8);

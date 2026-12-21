@@ -2465,6 +2465,12 @@ msgstr "弹窗明细行数"
 msgid "Fact Set Capacity"
 msgstr "事实集容量"
 
+msgid "Memory Limit (MB)"
+msgstr "内存上限（MB）"
+
+msgid "Soft RSS ceiling in MB; 0 = off. When exceeded, the engine drops reclaimable GeoIP file-page cache and idle reassembly blocks, and uses the budget to size the automatic flow table (1/8 of budget within 16384-262144). It does not drop active flows or rules; if the live working set itself is above the ceiling, the process may still exceed it and logs a warning."
+msgstr "内存软上限（MB），0=关闭。超过时回收可再读的 GeoIP 文件页缓存与闲置重组块，并用该预算决定自动流表容量（预算的 1/8，范围 16384–262144）。不会丢弃活跃流或规则；若活跃工作集本身超过上限，进程仍可能超出并记录告警。"
+
 msgid "The detail snapshot is unavailable. Refresh the page."
 msgstr "明细快照暂时不可用，请刷新页面。"
 
