@@ -310,8 +310,8 @@ return view.extend({
 			E('tr', { 'class': 'tr table-titles' }, [
 				E('th', { 'class': 'th' }, [ _('Application') ]),
 				E('th', { 'class': 'th' }, [ _('Active Connection Count') ]),
-				E('th', { 'class': 'th' }, [ _('Downstream') ]),
-				E('th', { 'class': 'th' }, [ _('Upstream Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
 				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 			])
 		]);
@@ -404,8 +404,8 @@ return view.extend({
 				E('th', { 'class': 'th' }, [ _('Peer') ]),
 				E('th', { 'class': 'th' }, [ _('Application') ]),
 				E('th', { 'class': 'th' }, [ _('Active Connection Count') ]),
-				E('th', { 'class': 'th' }, [ _('Downstream') ]),
-				E('th', { 'class': 'th' }, [ _('Upstream Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
 				E('th', { 'class': 'th' }, [ _('Location') ]),
 				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 			])
@@ -452,8 +452,8 @@ return view.extend({
 				E('th', { 'class': 'th' }, [ _('Application') ]),
 				E('th', { 'class': 'th' }, [ _('Domain') ]),
 				E('th', { 'class': 'th' }, [ _('CDN') ]),
-				E('th', { 'class': 'th' }, [ _('Downstream') ]),
-				E('th', { 'class': 'th' }, [ _('Upstream Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
 				E('th', { 'class': 'th' }, [ _('Duration') ]),
 				E('th', { 'class': 'th' }, [ _('Rule action') ])
 			])
@@ -620,8 +620,8 @@ return view.extend({
 					E('th', { 'class': 'th' }, [ _('Hostname / MAC') ]),
 					E('th', { 'class': 'th' }, [ _('Active Connection Count') ]),
 					E('th', { 'class': 'th' }, [ _('Handshake RTT') ]),
-					E('th', { 'class': 'th' }, [ _('Downstream') ]),
-					E('th', { 'class': 'th' }, [ _('Upstream Traffic') ]),
+					E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+					E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
 					E('th', { 'class': 'th' }, [ _('Online Time') ]),
 					E('th', { 'class': 'th' }, [ _('Last Activity') ])
 				])

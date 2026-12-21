@@ -118,8 +118,8 @@ return view.extend({
 					/* 设备数与域名数：回答"这个应用影响面多大" */
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Devices') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Domains') ]),
-					E('th', { 'class': 'th' }, [ _('Downstream') ]),
-					E('th', { 'class': 'th' }, [ _('Upstream Traffic') ]),
+					E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+					E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 				]));
 				/* 规则库应用与域名库条目已按名称合并（同名只留一行），
@@ -168,9 +168,9 @@ return view.extend({
 				heads.push(E('th', { 'class': 'th', 'style': 'white-space:nowrap' },
 					[ _('Hits') ]));
 				heads.push(E('th', { 'class': 'th', 'style': 'white-space:nowrap' },
-					[ _('Downstream') ]));
+					[ _('Total Downstream Traffic') ]));
 				heads.push(E('th', { 'class': 'th', 'style': 'white-space:nowrap' },
-					[ _('Upstream Traffic') ]));
+					[ _('Total Upstream Traffic') ]));
 				heads.push(E('th', { 'class': 'th', 'style': 'white-space:nowrap' },
 					[ _('Last Activity') ]));
 				tbl.appendChild(E('tr', { 'class': 'tr table-titles' }, heads));
@@ -212,8 +212,8 @@ return view.extend({
 					E('th', { 'class': 'th' }, [ _('Device') ]),
 					E('th', { 'class': 'th' }, [ _('Peers') ]),
 					E('th', { 'class': 'th' }, [ _('Applications') ]),
-					E('th', { 'class': 'th' }, [ _('Downstream') ]),
-					E('th', { 'class': 'th' }, [ _('Upstream Traffic') ]),
+					E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+					E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
 					E('th', { 'class': 'th' }, [ _('Location') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 				]));
@@ -238,8 +238,8 @@ return view.extend({
 					 * 有几台本地机器、开了多少条连接"。设备按 MAC 去重。 */
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Devices') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Peers') ]),
-					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Downstream') ]),
-					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Upstream Traffic') ]),
+					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Total Downstream Traffic') ]),
+					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Total Upstream Traffic') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 				]));
 				const list = aui.trafficGroupItems(doc, 'region') || [];
@@ -272,8 +272,8 @@ return view.extend({
 					 * 有几台本地机器、开了多少条连接"。设备按 MAC 去重。 */
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Devices') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Peers') ]),
-					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Downstream') ]),
-					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Upstream Traffic') ]),
+					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Total Downstream Traffic') ]),
+					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Total Upstream Traffic') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 				]));
 				const rows = aui.trafficGroupItems(doc, 'isp') || [];
@@ -297,9 +297,8 @@ return view.extend({
 				tbl.appendChild(E('tr', { 'class': 'tr table-titles' }, [
 					E('th', { 'class': 'th' }, [ _('Port') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Devices') ]),
-					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Applications') ]),
-					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Downstream') ]),
-					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Upstream Traffic') ]),
+					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Total Downstream Traffic') ]),
+					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Total Upstream Traffic') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 				]));
 				const plist = aui.trafficPortItems(doc);
@@ -310,9 +309,6 @@ return view.extend({
 						 * 错开，看着像另一张表。 */
 						E('td', { 'class': 'td' }, [ portCell(doc, r.port) ]),
 						aui.num(String(r.devs)),
-						E('td', { 'class': 'td' }, [ r.appId
-							? aui.appCell(doc, names, r.appId)
-							: (r.app || '-') ]),
 						aui.num(aui.fmtBytes(r.down), r.down),
 						aui.num(aui.fmtBytes(r.up), r.up),
 						aui.num(aui.ago(r.last), r.last)
@@ -331,8 +327,8 @@ return view.extend({
 					E('th', { 'class': 'th' }, [ _('Applications') ]),
 					E('th', { 'class': 'th' }, [ _('Domains') ]),
 					E('th', { 'class': 'th' }, [ _('CDN') ]),
-					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Downstream') ]),
-					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Upstream Traffic') ]),
+					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Total Downstream Traffic') ]),
+					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Total Upstream Traffic') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 				]));
 				const list = (doc.traffic_live_flows || []).slice(0, totalCap);

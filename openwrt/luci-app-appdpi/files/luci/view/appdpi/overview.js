@@ -394,8 +394,8 @@ return view.extend({
 			E('tr', { 'class': 'tr table-titles' }, [
 				E('th', { 'class': 'th' }, [ _('Device') ]),
 				E('th', { 'class': 'th' }, [ _('Active Connection Count') ]),
-				E('th', { 'class': 'th' }, [ _('Downstream') ]),
-				E('th', { 'class': 'th' }, [ _('Upstream Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
 				E('th', { 'class': 'th' }, [ _('Downstream Rate') ]),
 				E('th', { 'class': 'th' }, [ _('Upstream Rate') ]),
 				E('th', { 'class': 'th' }, [ _('Top Application') ]),
@@ -481,8 +481,8 @@ return view.extend({
 				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Devices') ]),
 				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Domains') ]),
 				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Active Connection Count') ]),
-				E('th', { 'class': 'th' }, [ _('Downstream') ]),
-				E('th', { 'class': 'th' }, [ _('Upstream Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
 				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 			])
 		]);
@@ -528,8 +528,8 @@ return view.extend({
 				 * 域名和一个只被一台机器刷了一万次的域名，处置方式不同。 */
 				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Devices') ]),
 				E('th', { 'class': 'th' }, [ _('Hits') ]),
-				E('th', { 'class': 'th' }, [ _('Downstream') ]),
-				E('th', { 'class': 'th' }, [ _('Upstream Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
 				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 			])
 		]);
@@ -573,8 +573,8 @@ return view.extend({
 				E('th', { 'class': 'th' }, [ _('Peer') ]),
 				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Application') ]),
 				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Active Connection Count') ]),
-				E('th', { 'class': 'th' }, [ _('Downstream') ]),
-				E('th', { 'class': 'th' }, [ _('Upstream Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
 				E('th', { 'class': 'th' }, [ _('Location') ]),
 				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 			])

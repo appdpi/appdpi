@@ -75,10 +75,10 @@ const ENGINE = [
 	 * 服务本身的行为，其余几项才是采集参数。紧跟总开关放，用户找开关时
 	 * 不用在引擎参数里翻。 */
 	[ 'main', 'linklocal', '0', _('Show fe80:: addresses too. Off by default: a link-local address never leaves the local link, so it says little about which device this is. When on, they are listed after the device global and ULA addresses. It has no effect on traffic accounting.'), false, null, 'bool' ],
-	[ 'main', 'log_level', '0', _('Console/syslog log level. 0 (recommended) records errors only; 1 adds warnings, 2 adds informational messages and 3 adds debug details. Raise it only while troubleshooting: higher levels write much more to syslog and cost some CPU.'), false, null, 'select' ],
 	/* 域名库补判：只在库文件存在时才出现（渲染前按 fs.stat 过滤）。
 	 * 默认开着——装了域名库就是想用它补判，关掉是例外而不是常态。 */
 	[ 'main', 'url_lib', '1', _('When on, the domain library supplements the signature library when no application is identified, raising the recognition rate. Matching is by main-domain suffix, so accuracy is limited and traffic may be attributed incorrectly.'), false, null, 'bool' ],
+	[ 'main', 'log_level', '0', _('Console/syslog log level. 0 (recommended) records errors only; 1 adds warnings, 2 adds informational messages and 3 adds debug details. Raise it only while troubleshooting: higher levels write much more to syslog and cost some CPU.'), false, null, 'select' ],
 	[ 'main', 'iface', 'auto', _('Network interface to capture on. auto (default) follows the router LAN interface: the LAN bridge on bridge setups, or the LAN port itself when the LAN is bound to a single port. It sees both directions and tells which device each flow belongs to; capturing only on the WAN side cannot attribute traffic to devices. Fill in an interface name only to capture one specific port.'), false ],
 	[ 'main', 'snaplen', '2048', _('Maximum bytes read from each packet for inspection. The default 2048 fits almost every network. With jumbo frames (MTU 9000) raise it above 9000, otherwise packets are truncated and cannot be identified.'), true ],
 	[ 'main', 'max_flows', '0', _('Maximum number of connections tracked at once. Leave 0 (recommended) to size it from available memory, about 1/8 of RAM within 16384-262144. Raise it only if the flow-table eviction count on the overview page keeps growing.'), true ],

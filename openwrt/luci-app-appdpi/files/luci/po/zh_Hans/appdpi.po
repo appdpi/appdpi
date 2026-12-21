@@ -1533,6 +1533,12 @@ msgstr "累计上行"
 msgid "Total Upstream"
 msgstr "累计上行"
 
+msgid "Total Downstream Traffic"
+msgstr "总下行"
+
+msgid "Total Upstream Traffic"
+msgstr "总上行"
+
 msgid "Total bandwidth of that interface. HTB needs it for the root class, so use the real line rate; too low caps everything."
 msgstr "这块网卡的总带宽。HTB 的根队列需要它，按实际线路填写；填小了会把所有流量一起限住。"
 

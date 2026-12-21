@@ -376,6 +376,14 @@ function factSort(list) {
 	});
 }
 
+/* 弹窗的应用聚合键：域名库补判出来的行没有 app_id，只有 url_name；
+ * 若只按 app_id 聚合会把所有这类站点混成一行，也无法保持可点击。 */
+function factAppKey(f) {
+	if (f && f.url_name)
+		return 'url:' + f.url_name;
+	return 'app:' + String((f && f.app_id) || 0);
+}
+
 /* 事实 → 关系行。keyFn 决定"同一张表里算哪一类实体"；extra 可补 loc/cc 等。
  * flows 是命中的事实条数，bytes 是上下行合计，last 取最大值。 */
 function factAgg(rows, keyFn, extra) {
@@ -392,6 +400,7 @@ function factAgg(rows, keyFn, extra) {
 				key: String(k), flows: 0, bytes: 0, up: 0, down: 0,
 				last: 0, dev: f.dev || '', peer: f.peer || '',
 				domain: f.domain || '', app_id: Number(f.app_id) || 0,
+				url_name: f.url_name || '',
 				port: Number(f.dport) || 0, loc: '', isp: '', cc: '', cp: '',
 				mac: f.mac || ''
 			};
@@ -503,7 +512,7 @@ function trafficAppDetailModal(doc, appId, urlName, opts) {
 		const peers = factAgg(list, function(f) { return f.peer; });
 		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
 		blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
-			[ _('Device'), _('Hostname'), _('Downstream'), _('Upstream Traffic'), _('Last Activity') ],
+			[ _('Device'), _('Hostname'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			devs, function(u) {
 				return [
 					deviceLink(u.dev),
@@ -513,12 +522,12 @@ function trafficAppDetailModal(doc, appId, urlName, opts) {
 				];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Domains'),
-			[ _('Domain'), _('Downstream'), _('Upstream Traffic'), _('Last Activity') ],
+			[ _('Domain'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			domains, function(x) {
 				return [ domainCell(doc, x.domain), fmtBytes(x.down), fmtBytes(x.up), fmtAgo(x.last) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Peers'),
-			[ _('Peer'), _('Location'), _('Downstream'), _('Upstream Traffic'), _('Last Activity') ],
+			[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			peers, function(p) {
 				return [ peerCell(doc, p.peer), p.loc || '-', fmtBytes(p.down), fmtBytes(p.up), fmtAgo(p.last) ];
 			}, limit));
@@ -547,24 +556,25 @@ function trafficDomainDetailModal(doc, domain) {
 		const limit = factLimit(doc);
 		const devs = factAgg(list, function(f) { return f.mac || f.dev; });
 		const peers = factAgg(list, function(f) { return f.peer; });
-		const apps = factAgg(list, function(f) { return String(f.app_id || 0); });
+		const apps = factAgg(list, factAppKey);
 		const names = buildAppNames(doc);
 		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
 		blocks.push.apply(blocks, factTable(doc, _('Peers for this domain'),
-			[ _('Peer'), _('Location'), _('Downstream'), _('Upstream Traffic'), _('Last Activity') ],
+			[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			peers, function(p) {
 				return [ peerCell(doc, p.peer), p.loc || '-', fmtBytes(p.down), fmtBytes(p.up), fmtAgo(p.last) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Devices that used this domain'),
-			[ _('Device'), _('Hostname'), _('Downstream'), _('Upstream Traffic'), _('Last Activity') ],
+			[ _('Device'), _('Hostname'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			devs, function(u) {
 				return [ deviceLink(u.dev), factHost(doc, u.dev) || '-',
 				         fmtBytes(u.down), fmtBytes(u.up), fmtAgo(u.last) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Applications'),
-			[ _('Application'), _('Downstream'), _('Upstream Traffic'), _('Last Activity') ],
+			[ _('Application'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			apps, function(a) {
-				return [ appLabel(names, a.app_id) || _('Unidentified'),
+				return [ trafficAppCell(doc, names, a.app_id,
+				                        a.url_name || null),
 				         fmtBytes(a.down), fmtBytes(a.up), fmtAgo(a.last) ];
 			}, limit));
 		factModalOpen(_('Domain') + ' ' + domain, blocks);
@@ -587,24 +597,25 @@ function trafficPeerDetailModal(doc, ip) {
 		}
 		const limit = factLimit(doc);
 		const devs = factAgg(list, function(f) { return f.mac || f.dev; });
-		const apps = factAgg(list, function(f) { return String(f.app_id || 0); });
+		const apps = factAgg(list, factAppKey);
 		const doms = factAgg(list, function(f) { return f.domain; });
 		const names = buildAppNames(doc);
 		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
 		blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
-			[ _('Device'), _('Hostname'), _('Downstream'), _('Upstream Traffic'), _('Last Activity') ],
+			[ _('Device'), _('Hostname'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			devs, function(u) {
 				return [ deviceLink(u.dev), factHost(doc, u.dev) || '-',
 				         fmtBytes(u.down), fmtBytes(u.up), fmtAgo(u.last) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Applications'),
-			[ _('Application'), _('Downstream'), _('Upstream Traffic'), _('Last Activity') ],
+			[ _('Application'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			apps, function(a) {
-				return [ appLabel(names, a.app_id) || _('Unidentified'),
+				return [ trafficAppCell(doc, names, a.app_id,
+				                        a.url_name || null),
 				         fmtBytes(a.down), fmtBytes(a.up), fmtAgo(a.last) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Domains'),
-			[ _('Domain'), _('Downstream'), _('Upstream Traffic'), _('Last Activity') ],
+			[ _('Domain'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			doms, function(x) {
 				return [ domainCell(doc, x.domain), fmtBytes(x.down), fmtBytes(x.up), fmtAgo(x.last) ];
 			}, limit));
@@ -628,24 +639,25 @@ function trafficPortDetailModal(doc, port) {
 			return;
 		}
 		const limit = factLimit(doc);
-		const apps = factAgg(list, function(f) { return String(f.app_id || 0); });
+		const apps = factAgg(list, factAppKey);
 		const peers = factAgg(list, function(f) { return f.peer; });
 		const devs = factAgg(list, function(f) { return f.mac || f.dev; });
 		const names = buildAppNames(doc);
 		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
 		blocks.push.apply(blocks, factTable(doc, _('Applications'),
-			[ _('Application'), _('Downstream'), _('Upstream Traffic'), _('Last Activity') ],
+			[ _('Application'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			apps, function(a) {
-				return [ appLabel(names, a.app_id) || _('Unidentified'),
+				return [ trafficAppCell(doc, names, a.app_id,
+				                        a.url_name || null),
 				         fmtBytes(a.down), fmtBytes(a.up), fmtAgo(a.last) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Peers'),
-			[ _('Peer'), _('Location'), _('Downstream'), _('Upstream Traffic'), _('Last Activity') ],
+			[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			peers, function(p) {
 				return [ peerCell(doc, p.peer), p.loc || '-', fmtBytes(p.down), fmtBytes(p.up), fmtAgo(p.last) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
-			[ _('Device'), _('Hostname'), _('Downstream'), _('Upstream Traffic'), _('Last Activity') ],
+			[ _('Device'), _('Hostname'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			devs, function(u) {
 				return [ deviceLink(u.dev), factHost(doc, u.dev) || '-',
 				         fmtBytes(u.down), fmtBytes(u.up), fmtAgo(u.last) ];
@@ -673,23 +685,24 @@ function trafficProtoDetailModal(doc, proto, label) {
 		}
 		const limit = factLimit(doc);
 		const names = buildAppNames(doc);
-		const apps = factAgg(list, function(f) { return String(f.app_id || 0); });
+		const apps = factAgg(list, factAppKey);
 		const peers = factAgg(list, function(f) { return f.peer; });
 		const devs = factAgg(list, function(f) { return f.mac || f.dev; });
 		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
 		blocks.push.apply(blocks, factTable(doc, _('Applications'),
-			[ _('Application'), _('Downstream'), _('Upstream Traffic'), _('Last Activity') ],
+			[ _('Application'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			apps, function(a) {
-				return [ appLabel(names, a.app_id) || _('Unidentified'),
+				return [ trafficAppCell(doc, names, a.app_id,
+				                        a.url_name || null),
 				         fmtBytes(a.down), fmtBytes(a.up), fmtAgo(a.last) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Peers'),
-			[ _('Peer'), _('Location'), _('Downstream'), _('Upstream Traffic'), _('Last Activity') ],
+			[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			peers, function(p) {
 				return [ peerCell(doc, p.peer), p.loc || '-', fmtBytes(p.down), fmtBytes(p.up), fmtAgo(p.last) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
-			[ _('Device'), _('Hostname'), _('Downstream'), _('Upstream Traffic'), _('Last Activity') ],
+			[ _('Device'), _('Hostname'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			devs, function(u) {
 				return [ deviceLink(u.dev), factHost(doc, u.dev) || '-',
 				         fmtBytes(u.down), fmtBytes(u.up), fmtAgo(u.last) ];
@@ -734,7 +747,7 @@ function trafficGroupDetailModal(doc, label, kind) {
 		const peers = factAgg(list, function(f) { return f.peer; });
 		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
 		blocks.push.apply(blocks, factTable(doc, _('Peers'),
-			[ _('Peer address'), _('Location'), _('Downstream'), _('Upstream Traffic'), _('Last Activity') ],
+			[ _('Peer address'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			peers, function(p) {
 				return [ peerCell(doc, p.peer), p.loc || '-', fmtBytes(p.down), fmtBytes(p.up), fmtAgo(p.last) ];
 			}, limit));
@@ -3600,19 +3613,19 @@ function urlNameModal(doc, entry, opts) {
 			]));
 		blocks.push(E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]));
 		blocks.push.apply(blocks, factTable(doc, _('Domains'),
-			[ _('Domain'), _('Downstream'), _('Upstream Traffic') ],
+			[ _('Domain'), _('Total Downstream Traffic'), _('Total Upstream Traffic') ],
 			domRows, function(x) {
 				return [ x.raw ? x.label : domainCell(doc, x.label),
 				         fmtBytes(x.down), fmtBytes(x.up) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
-			[ _('Device'), _('Hostname'), _('Downstream'), _('Upstream Traffic'), _('Last Activity') ],
+			[ _('Device'), _('Hostname'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			devs, function(u) {
 				return [ deviceLink(u.dev), factHost(doc, u.dev) || '-',
 				         fmtBytes(u.down), fmtBytes(u.up), fmtAgo(u.last) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Peers'),
-			[ _('Peer'), _('Location'), _('Downstream'), _('Upstream Traffic'), _('Last Activity') ],
+			[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			peers, function(p) {
 				return [ peerCell(doc, p.peer), p.loc || '-', fmtBytes(p.down), fmtBytes(p.up), fmtAgo(p.last) ];
 			}, limit));
