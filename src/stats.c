@@ -984,11 +984,44 @@ int stats_dev_live(struct stats *s, uint8_t ipver, const void *addr,
     return d->live_state ? 1 : 0;
 }
 
-static void conns_clear(struct stats *s)
+/* 只遍历真正在用的设备槽。设备表按流表容量分配（4 GB 内存的机器是
+ * 32768 槽 × 1184 B），线性扫一遍每个槽的 ipver 会把 38 MB 稀疏表全部
+ * 拉进 RSS；位图只有 4 KB，和 clone/clear 走同一套占用标记。 */
+static void dev_iter_used(struct stats *s, dev_iter_fn fn, void *arg)
 {
+    if (!s || !fn)
+        return;
+    if (s->dev_bit) {
+        for (uint32_t w = 0; w < s->dev_bit_words; w++) {
+            uint64_t bits = s->dev_bit[w];
+
+            while (bits) {
+                uint32_t b = (uint32_t)__builtin_ctzll(bits);
+                uint32_t i = w * 64u + b;
+
+                bits &= bits - 1;
+                if (i < s->dev_cap)
+                    fn(&s->devs[i], arg);
+            }
+        }
+        return;
+    }
     for (uint32_t i = 0; i < s->dev_cap; i++)
         if (s->devs[i].ipver)
-            s->devs[i].conns = 0;
+            fn(&s->devs[i], arg);
+}
+
+static void dev_clear_conns_cb(const struct dev_stat *cd, void *arg)
+{
+    struct dev_stat *d = (struct dev_stat *)cd;
+
+    (void)arg;
+    d->conns = 0;
+}
+
+static void conns_clear(struct stats *s)
+{
+    dev_iter_used(s, dev_clear_conns_cb, NULL);
 }
 
 static void conn_inc_cb(struct flow *f, void *arg)
@@ -1027,9 +1060,7 @@ uint32_t stats_domain_count(struct stats *s) { return s->dom_used; }
 
 void stats_foreach_dev(struct stats *s, dev_iter_fn fn, void *arg)
 {
-    for (uint32_t i = 0; i < s->dev_cap; i++)
-        if (s->devs[i].ipver)
-            fn(&s->devs[i], arg);
+    dev_iter_used(s, fn, arg);
 }
 void stats_foreach_app(struct stats *s, app_iter_fn fn, void *arg)
 {

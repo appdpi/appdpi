@@ -151,6 +151,10 @@ struct flow_table {
 
     struct flow *pool;
     uint32_t  pool_size;
+    /* 槽位按需初始化：pool[0..pool_hi) 是已经碰过的槽，休眠/复用槽挂在
+     * free_head 链上。大流表不再在启动时把所有槽的 next 写一遍，RSS 只随
+     * 实际并发流数增长，未用槽保持 calloc 的零页。 */
+    uint32_t  pool_hi;
     uint32_t  free_head;    /* freelist head+1 */
     uint32_t  count;
     /* 池子耗尽导致建流失败的次数。容量按内存缩放之后这个数变得重要：
