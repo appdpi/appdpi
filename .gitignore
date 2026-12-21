@@ -28,6 +28,11 @@ dist/
 # 由 tools/export_apps.py 生成，打包前生成
 openwrt/luci-app-appdpi/files/apps.json
 
+# 软件源签名私钥只放 GitHub Actions Secrets；公开仓库只提交
+# keys/appdpi-ipk.pub 与 keys/appdpi-apk.pem。
+/keys/*.sec
+/keys/*.key
+
 # 运行期残留
 crash-*
 leak-*
