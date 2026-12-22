@@ -289,8 +289,22 @@ return view.extend({
 			 * 隧道连接，引擎按流取平均，这里原样显示整数。 */
 			box(_('MSS'), (src.mss != null)
 				? (String(src.mss) + ' B') : '-'),
-			box(_('Retransmissions'), String(src.retrans || 0))
-		] : [];
+			box(_('Retransmissions'), String(src.retrans || 0)),
+			/* 诊断列：OS 家族（DHCP 主机名推断）与 SYN TTL（客户端 SYN
+			 * 的 IP TTL 均值，Linux 64 / Windows 128 / 嵌入式 255）。 */
+			(src.os || src.vendor)
+				? box(_('OS / Vendor'),
+					[src.os, src.vendor].filter(Boolean).join(' · '))
+				: null,
+			box(_('SYN TTL'),
+				(src.syn_ttl != null && src.syn_ttl > 0) ? String(src.syn_ttl) : '-'),
+			/* 身份池条目：账号参数提取（kind=val，最多 8 条，诊断用） */
+			Array.isArray(src.identities) && src.identities.length
+				? box(_('Identities'), src.identities.map(function (x) {
+					return x.kind + '=' + x.val;
+				}).join(', '))
+				: null
+		].filter(Boolean) : [];
 
 		return E('div', { 'class': 'cbi-section' }, [
 			E('h3', {}, [ _('Traffic Overview') ]),
@@ -646,6 +660,13 @@ return view.extend({
 						line2.push(E('span', dim, [ ' · ' ]));
 					line2.push(E('span', dim, [ _('Retransmissions') + ' ' + String(d.retrans) ]));
 				}
+				/* SYN TTL 多数投票：客户端 SYN 的 IP TTL 均值，对照 OS
+				 * 家族（Linux 64 / Windows 128 / 嵌入式 255）。诊断列。 */
+				if (d.syn_ttl != null && d.syn_ttl > 0) {
+					if (line2.length)
+						line2.push(E('span', dim, [ ' · ' ]));
+					line2.push(E('span', dim, [ 'TTL ' + String(d.syn_ttl) ]));
+				}
 				const kids = line1.slice();
 				/* 逐个 push：把数组整个当成子节点会被 E() 拼成
 				 * `[object HTMLSpanElement]` 写进格子（真机上出现过）。 */
@@ -694,8 +715,16 @@ return view.extend({
 				const offline = !d.live;
 				return [
 					addrCell,
-					/* 名称在上、MAC 在下；认不出来只写 MAC——这一列不能空着 */
-					E('td', { 'class': 'td' }, [ aui.devLabelCell(d) ]),
+					/* 名称在上、MAC 在下；认不出来只写 MAC——这一列不能空着。
+					 * pcdn_like 疑似标志：行为统计判的，误报可能存在，徽标
+					 * 用淡色"疑似转发"提示，不用强结论。 */
+					E('td', { 'class': 'td' }, [
+						d.pcdn_like ? E('div', {}, [
+							E('span', { 'class': 'appdpi-addr-v6' },
+								[ _('Suspected relay node') ]),
+							E('div', {}, [ aui.devLabelCell(d) ])
+						]) : aui.devLabelCell(d)
+					]),
 					offline ? aui.num('-') : aui.num(String(d.conns != null ? d.conns : 0)),
 					/* 时延与重传挤在一格：设备表已经 7 列，再加两列在窄屏上
 					 * 会把地址列压成竖排。没有样本只写 "-" */

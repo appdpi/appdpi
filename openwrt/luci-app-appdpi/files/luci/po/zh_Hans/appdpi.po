@@ -608,6 +608,12 @@ msgstr "握手时延"
 
 msgid "Handshake Trend"
 msgstr "建连趋势"
+msgid "Identities"
+msgstr "身份（账号参数提取）"
+msgid "OS / Vendor"
+msgstr "操作系统 / 厂商"
+msgid "SYN TTL"
+msgstr "SYN TTL（OS 家族对照）"
 
 msgid "Historical Trends"
 msgstr "历史趋势"
@@ -1298,6 +1304,9 @@ msgstr "保留天数必须是非负整数："
 
 msgid "Retransmissions"
 msgstr "重传"
+
+msgid "Suspected relay node"
+msgstr "疑似转发节点（行为统计，非确认）"
 
 msgid "Rolled back to the previous file: the engine loaded no rules after the restart."
 msgstr "已还原成更新前的文件：重启后引擎没有载出任何规则。"
