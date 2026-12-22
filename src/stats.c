@@ -726,6 +726,16 @@ void stats_clear_live(struct stats *dst)
 
 /* ---------------- 记账 ---------------- */
 
+void stats_dev_syn_ttl(struct stats *s, uint8_t ipver, const void *addr,
+                       uint8_t ttl, int64_t now)
+{
+    struct dev_stat *d = dev_get(s, ipver, addr, now);
+    if (!d)
+        return;
+    d->syn_ttl_n++;
+    d->syn_ttl_sum += ttl;
+}
+
 void stats_dev_account(struct stats *s, uint8_t ipver, const void *addr,
                        int dir, uint32_t bytes, int64_t now)
 {

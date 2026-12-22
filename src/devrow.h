@@ -35,6 +35,10 @@ struct dev_row {
      * rtt_n 为 0 表示这台设备没有可用的握手样本，面板显示「-」而不是 0 ms。 */
     uint64_t rtt_sum_us, clnt_sum_us;
     uint32_t rtt_n, clnt_n, retrans;
+    /* 客户端 SYN 的 TTL 多数投票（诊断列，P2-⑪）：n 为 0 不输出。
+     * mode = 四舍五入(sum/n)。 */
+    uint32_t syn_ttl_n;
+    uint64_t syn_ttl_sum;
     uint32_t mss_sum, mss_n;
     int64_t online_ms;
     int64_t last_seen;              /* 毫秒时间戳，面板显示"最近活动" */

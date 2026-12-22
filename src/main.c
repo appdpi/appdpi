@@ -794,6 +794,8 @@ static void collect_dev(const struct dev_stat *d, void *arg)
     r->mss_sum = d->mss_sum;
     r->mss_n = d->mss_n;
     r->retrans = d->retrans;
+    r->syn_ttl_n = d->syn_ttl_n;
+    r->syn_ttl_sum = d->syn_ttl_sum;
     /* PCDN 行为兜底（v1）：重算发生在发布前（live_recount →
      * stats_pcdn_recount），这里只搬运，不算 */
     r->pcdn_like = d->pcdn_like;
@@ -1148,6 +1150,8 @@ static void merge_devs_by_mac(struct dev_row *rows, uint32_t *pn)
             rows[i].mss_sum += rows[j].mss_sum;
             rows[i].mss_n += rows[j].mss_n;
             rows[i].retrans += rows[j].retrans;
+            rows[i].syn_ttl_n += rows[j].syn_ttl_n;
+            rows[i].syn_ttl_sum += rows[j].syn_ttl_sum;
             if (rows[j].online_ms > rows[i].online_ms)
                 rows[i].online_ms = rows[j].online_ms;
             if (rows[j].last_seen > rows[i].last_seen)
@@ -3323,6 +3327,12 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                 if (r->mss_n)
                     fprintf(f, ",\"mss\":%u", r->mss_sum / r->mss_n);
                 fprintf(f, ",\"retrans\":%u", r->retrans);
+                /* 客户端 SYN TTL 多数投票（诊断列）：面板据此对照 OS 家族
+                 * （Linux 64 / Windows 128 / 嵌入式 255）。只诊断不参与归属。 */
+                if (r->syn_ttl_n)
+                    fprintf(f, ",\"syn_ttl\":%u",
+                            (unsigned)((r->syn_ttl_sum + r->syn_ttl_n / 2) /
+                                       r->syn_ttl_n));
                 /* PCDN/转发型节点行为兜底（v1）：设备级疑似标志 + 证据。
                  * 只在判为疑似时输出——绝大多数设备没有这个字段，行宽
                  * 不为它买单（与 identities 的"无数据不出字段"同一规则）。

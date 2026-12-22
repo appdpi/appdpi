@@ -1522,6 +1522,11 @@ void collector_feed(struct collector *c, const uint8_t *buf, uint32_t caplen,
         stats_dev_account(c->st, key.ipver, client, to_server ? 0 : 1, wirelen, ts_ms);
         if (pi.has_vlan)
             stats_dev_note_vlan(c->st, key.ipver, client, pi.vlan);
+        /* 客户端 SYN 的 TTL 采样（P2-⑪ 诊断列）：只在"客户端发起的 SYN"
+         * 上累计——SYN-ACK 的 TTL 是服务端的，方向门必须先过。 */
+        if (to_server && key.proto == 6 && (pi.tcp_flags & 0x02) &&
+            !(pi.tcp_flags & 0x10))
+            stats_dev_syn_ttl(c->st, key.ipver, client, pi.ttl, ts_ms);
     }
 
     /* 新建流时增活跃连接数；销毁时在 settle_cb 里减。

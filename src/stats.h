@@ -70,6 +70,12 @@ struct dev_stat {
     uint64_t in_bps_max, out_bps_max;
     uint64_t peak_in_base, peak_out_base;
     int64_t  peak_base_sec;
+    /* 客户端 SYN 的 TTL 多数投票（P2-⑪ 被动 OS 指纹的诊断列）。
+     * 只在本地设备的 SYN（0x02 不含 SYN-ACK）上累计：Linux 家族 64、
+     * Windows 128、部分嵌入式 255。mode=round(sum/n) 供面板显示，
+     * 不参与应用归属（与 pcdn_like 同为诊断证据）。 */
+    uint32_t syn_ttl_n;
+    uint64_t syn_ttl_sum;
     /* PCDN/转发型节点行为兜底（v1）。只在快照发布前的重算阶段写
      * （stats_pcdn_recount），热路径不碰这几个字段：
      *   pcdn_like   设备级疑似标志。v1 只打标志不改应用归属——行为判据
@@ -274,6 +280,10 @@ uint64_t stats_dev_app_overflow(const struct stats *s);
 uint64_t stats_dev_app_evict(const struct stats *s);
 
 /* 包级记账（设备维度）。dir: 0=设备发出 1=发往设备 */
+/* 客户端 SYN 的 TTL 记账（多数投票输入）。本地设备才有条目。 */
+void stats_dev_syn_ttl(struct stats *s, uint8_t ipver, const void *addr,
+                       uint8_t ttl, int64_t now);
+
 void stats_dev_account(struct stats *s, uint8_t ipver, const void *addr,
                        int dir, uint32_t bytes, int64_t now);
 /* 记录设备最后一次看到的 VLAN。未标记的包不要调用（不能把 0 写进去）。 */
