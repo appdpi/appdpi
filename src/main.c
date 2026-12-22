@@ -3245,6 +3245,22 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                 jsonq_puts(f, mac);
                 fprintf(f, ",\"hostname\":");
                 jsonq_puts(f, hn);
+                /* OS 家族与厂商：从 DHCP 主机名推断（各平台默认主机名规范：
+                 * Android-<hash>/DESKTOP-<7位>/iPhone/…），主机名判不出厂商
+                 * 时 MAC OUI 兜底。判不出 OS 不写字段（与 hostname 同规则）。 */
+                char osbuf[16], vbuf[24];
+                if (hn && hostinfo_os_from_name(hn, osbuf, sizeof(osbuf),
+                                                vbuf, sizeof(vbuf))) {
+                    fprintf(f, ",\"os\":");
+                    jsonq_puts(f, osbuf);
+                    /* 主机名没带出厂商时用 MAC OUI 兜底补一次 */
+                    if (!vbuf[0] && mac)
+                        hostinfo_vendor_from_mac(mac, vbuf, sizeof(vbuf));
+                    if (vbuf[0]) {
+                        fprintf(f, ",\"vendor\":");
+                        jsonq_puts(f, vbuf);
+                    }
+                }
                 /* 分族累计：面板的设备详情按"IPv4 累计 / IPv6 累计"两行显示，
                  * 不变式 v4_bytes + v6_bytes == in_bytes + out_bytes 由两者
                  * 同源保证（同一个记账点按 ipver 分流）。 */
