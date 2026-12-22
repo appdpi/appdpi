@@ -12,6 +12,9 @@
 #include <string.h>
 #include <time.h>
 
+/* 疑似分发节点池容量（P2-⑨）：4096 槽，与 ipmap 同量级 */
+#define PCDN_POOL_CAP 4096
+
 #define APP_SLOTS    2048u
 #define DOMAIN_SLOTS 4096u
 #define PEER_SLOTS   8192u
@@ -112,6 +115,11 @@ struct stats {
     /* 「是否本网设备」的注入判据，见 stats_set_local_fn */
     stats_local_fn local_fn;
     void          *local_ud;
+
+    /* 疑似分发节点池（P2-⑨）：开放寻址，键=(ipver,addr16)。只在
+     * stats_pcdn_recount（快照前重算路径）写入，热路径零接触。 */
+    struct pcdn_node { uint8_t ipver; uint8_t addr[16]; uint32_t hits; uint64_t bytes; int64_t last; } *pcdn_pool;
+    uint32_t pcdn_pool_cap, pcdn_pool_n;
 };
 
 /* 速率窗口推进：把中间缺失的秒桶清零 */
@@ -389,6 +397,8 @@ struct stats *stats_new(uint32_t max_devices)
         cap <<= 1;
     s->dev_cap = cap;
     s->devs = calloc(cap, sizeof(*s->devs));
+    s->pcdn_pool = calloc(PCDN_POOL_CAP, sizeof(*s->pcdn_pool));
+    s->pcdn_pool_cap = s->pcdn_pool ? PCDN_POOL_CAP : 0;
     s->dev_bit_words = (cap + 63u) / 64u;
     s->dev_bit = calloc(s->dev_bit_words, sizeof(*s->dev_bit));
     s->app_cap = APP_SLOTS;
@@ -474,6 +484,7 @@ void stats_free(struct stats *s)
         free(s->doms[i].devs);
     }
     free(s->devs);
+    free(s->pcdn_pool);
     free(s->dev_bit);
     free(s->apps);
     free(s->doms);
@@ -1380,6 +1391,11 @@ static void pcdn_thresholds(uint32_t *min_peers, uint32_t *ratio_perm)
     *ratio_perm = c_ratio;
 }
 
+uint32_t stats_pcdn_pool_count(const struct stats *s)
+{
+    return s ? s->pcdn_pool_n : 0;
+}
+
 void stats_pcdn_recount(struct stats *s)
 {
     if (!s || !s->peers || !s->devs)
@@ -1424,6 +1440,52 @@ void stats_pcdn_recount(struct stats *s)
         d->pcdn_peers++;
         d->pcdn_up_bytes += p->out_bytes;
         d->pcdn_all_bytes += p->out_bytes + p->in_bytes;
+    }
+
+    /* 疑似分发节点池（P2-⑨）：疑似设备（pcdn_like）的未识别对端进池。
+     * hits 口径 = 出现在疑似设备上的次数（不是严格去重设备数）——严格
+     * 去重要为每个对端维护 seen 设备集合，4096 槽 × 1000 设备装不下，
+     * 而复判语义（多次出现在分发行为里的对端更可信）用计数已经足够。
+     * 上一轮的池整体清空重建，与设备标志同一口径。 */
+    if (s->pcdn_pool_cap) {
+        memset(s->pcdn_pool, 0, sizeof(*s->pcdn_pool) * s->pcdn_pool_cap);
+        s->pcdn_pool_n = 0;
+    }
+    for (uint32_t i = 0; i < s->peer_cap; i++) {
+        const struct peer_stat *p = &s->peers[i];
+        if (!p->ipver || p->app_id)
+            continue;
+        struct dev_stat *d = dev_find(s, p->ipver, p->dev);
+        if (!d || !d->pcdn_like)
+            continue;
+        uint32_t h = 2166136261u;
+        for (int b = 0; b < 16; b++) {
+            h ^= p->peer[b];
+            h *= 16777619u;
+        }
+        h ^= p->ipver;
+        h *= 16777619u;
+        for (uint32_t probe = 0; probe < PCDN_POOL_CAP; probe++) {
+            struct pcdn_node *n = &s->pcdn_pool[(h + probe) & (PCDN_POOL_CAP - 1)];
+            if (!n->ipver) {
+                if (s->pcdn_pool_n >= PCDN_POOL_CAP)
+                    break;                     /* 池满：本轮剩余丢弃 */
+                n->ipver = p->ipver;
+                memcpy(n->addr, p->peer, 16);
+                n->hits = 1;
+                n->bytes = p->in_bytes + p->out_bytes;
+                n->last = p->last_seen;
+                s->pcdn_pool_n++;
+                break;
+            }
+            if (n->ipver == p->ipver && memcmp(n->addr, p->peer, 16) == 0) {
+                n->hits++;
+                n->bytes += p->in_bytes + p->out_bytes;
+                if (p->last_seen > n->last)
+                    n->last = p->last_seen;
+                break;
+            }
+        }
     }
 
     /* 两道门都过才置标志：对端数（扇出）与上行占比（分发为主）。

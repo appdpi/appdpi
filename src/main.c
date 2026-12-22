@@ -10885,8 +10885,9 @@ int main(int argc, char **argv)
             cc.unk_no_payload, cc.unk_encrypted, cc.unk_dpi_timeout,
             cc.unk_no_signal,
             (unsigned long long)cc.parse_fail, (unsigned long long)cc.rejudged);
-    LOGI("设备 %u, 应用 %u, 域名 %u", stats_device_count(st),
-            stats_app_count(st), stats_domain_count(st));
+    LOGI("设备 %u, 应用 %u, 域名 %u, 疑似分发节点 %u", stats_device_count(st),
+            stats_app_count(st), stats_domain_count(st),
+            stats_pcdn_pool_count(st));
 
     /* 离线回放没有每秒回调，写一个代表整段的点：速率取整段平均，
      * 时间取回放结束时刻。这样 --persist 在回放里也能验证到文件格式
