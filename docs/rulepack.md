@@ -62,6 +62,15 @@ source 内置规则
 
 支持字段包括 `app`、`app_name`、`trigger`、`cond`、`len`、`scan`、`branch` 与 `source`。条件之间为 AND；`branch` 可增加 OR 分支。
 
+`trigger` 修饰行（可多行组合）：
+
+- `trigger first_byte <字节[,字节…]>`：载荷首字节白名单，最多 8 个——命中的首字节进独立分派桶，最快路径；
+- `trigger any`：不限首字节，进通配链（排桶后匹配）；
+- `trigger dir c2s|s2c`：方向门，只在该方向的报文上参与；
+- `trigger proto tcp|udp`：协议门，只在对应协议的载荷上参与。首字节分派库按协议分账，跨协议的字节序列语义完全不同，恢复判据时必须带上来源协议。
+
+`cond` 的 `value` 必须装进 `width` 对应的位宽（width=1 → ≤0xff、width=2 → ≤0xffff），加载时越界即无效。零值条件只在有真触发（首字节/长度）时保留——单独存在时任何含 0 字节的载荷都会命中。
+
 ### identity 段
 
 `[identity]` 是虚拟身份提取判据，使用与 `[hookers]` 同构的块式语法，每条以 `[id]` 开始：
