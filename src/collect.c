@@ -1113,6 +1113,24 @@ static void settle_cb(struct flow *f, void *arg)
     stats_peer_settle(c->st, f);
     stats_dev_app_settle(c->st, f);
     stats_conn_record(c->st, f);
+    /* 未识别原因桶（P2-⑫）：app==0 的流按生命周期证据归四桶之一。
+     * 口径见 collect.h 的注释。归桶看的是这条流最终的证据形态：
+     *  - 全程 0 载荷：没有可判的东西（no_payload）；
+     *  - 见过 TLS/QUIC 结构（f->tls_version 非 0）但没有域名线索：encrypted；
+     *  - 送检字节超阈值：dpi_timeout（识别器已放弃）；
+     *  - 其余：no_signal（明文载荷但判据不中）。 */
+    if (f->app_id == APP_UNKNOWN) {
+        c->cnt.unknown++;
+        if (f->bytes_c2s + f->bytes_s2c <= 0 ||
+            (f->pkts_c2s + f->pkts_s2c > 0 && f->dpi_bytes == 0))
+            c->cnt.unk_no_payload++;
+        else if (f->tls_version)
+            c->cnt.unk_encrypted++;
+        else if (f->dpi_bytes > APPDFI_MAX_PAYLOAD || f->state == FLOW_DPI_FAILED)
+            c->cnt.unk_dpi_timeout++;
+        else
+            c->cnt.unk_no_signal++;
+    }
     /* 事实集：同一条流在活跃投影里可能已有一行，按 flow_id 覆盖为最终值；
      * 早晚都只占一行。放在 conn_record 旁边是为了让“事实明细”和旧明细
      * 在同一个结算点更新，但数据层互不依赖。 */

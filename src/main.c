@@ -10868,9 +10868,12 @@ int main(int argc, char **argv)
 
     struct collect_counters cc;
     collector_counters(c, &cc);
-    LOGI("\n采集完成: 包 %llu, 字节 %llu, 识别 %llu, 未识别 %llu, 解析失败 %llu, 补判 %llu",
+    LOGI("\n采集完成: 包 %llu, 字节 %llu, 识别 %llu, 未识别 %llu"
+         "（无载荷 %u, 加密 %u, 超时 %u, 无信号 %u）, 解析失败 %llu, 补判 %llu",
             (unsigned long long)cc.pkts, (unsigned long long)cc.bytes,
             (unsigned long long)cc.identified, (unsigned long long)cc.unknown,
+            cc.unk_no_payload, cc.unk_encrypted, cc.unk_dpi_timeout,
+            cc.unk_no_signal,
             (unsigned long long)cc.parse_fail, (unsigned long long)cc.rejudged);
     LOGI("设备 %u, 应用 %u, 域名 %u", stats_device_count(st),
             stats_app_count(st), stats_domain_count(st));
