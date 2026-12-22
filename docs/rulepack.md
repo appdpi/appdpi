@@ -88,7 +88,7 @@ source 调研记录 #2026-11-23 ...
 | 字段 | 说明 |
 |---|---|
 | `kind` | 身份类型名（`wechat`、`baidunetdisk`、`huaweinetdisk` …），随输出原样返回；缺省时回退为 `param` 名 |
-| `chan` | gate 字段：`host` / `sni` / `url` / `ua` / `refer`，判据先在该字段里找 `pattern` |
+| `chan` | gate 字段：`host` / `sni` / `url` / `ua` / `refer` / `body`。前五者在对应文本字段里找 `pattern`；`body` 是二进制载荷通道，`pattern` 填形态名（当前支持 `qqbin`），命中后直接在原始载荷固定偏移取值，不走 `param=` 查找 |
 | `pattern` | gate 子串（不区分大小写）。空表示不挑字段，任何报文里出现 `param=` 都算（太宽，生成器不应产出） |
 | `param` | 要提取的参数名（必填）。gate 命中后，在 url / referer / ua 三处找 `param=<值>` |
 | `min_len` | 值长度下限；0 表示按 param 缺省 4 |
@@ -102,7 +102,8 @@ source 调研记录 #2026-11-23 ...
 v1 已知边界：
 
 - 只处理流未识别（unknown）期间的包：流一旦定下应用归属就不再进这条路径，识别之后才出现的账号参数拿不到。身份参数几乎总是随首请求出现，这是边界不是 bug。
-- 只提取 HTTP 明文参数（请求行的 query、Referer、UA）；HTTPS/QUIC 载荷不可见，SNI 只能当 gate 用，账号本身拿不到。
+- 文本通道只提取 HTTP 明文参数（请求行的 query、Referer、UA）；HTTPS/QUIC 载荷不可见，SNI 只能当 gate 用，账号本身拿不到。
+- `body` 通道面向明文二进制协议头（当前只有 `qqbin`：0x02 tag + 2B 版本 + 2B 命令 + 2B 序号 + 1B 号码长 + 十进制号码串，校验 tag 与全数字）。加密后的登录体（8000 端口登录包主体）不可见，只能抓明文头。
 
 ### meta 段
 
