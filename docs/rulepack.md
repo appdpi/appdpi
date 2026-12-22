@@ -35,6 +35,7 @@
 | `[rfcports]` | 常用协议端口映射 |
 | `[exts]` | URL 文件扩展名到应用的映射 |
 | `[protocols]` | 内置协议识别规则 |
+| `[identity]` | 虚拟身份提取判据（块式语法，`[id]` 起块） |
 | `[port_watchers]` | 端口监听器元数据 |
 
 ### rules 段列
@@ -60,6 +61,39 @@ source 内置规则
 ```
 
 支持字段包括 `app`、`app_name`、`trigger`、`cond`、`len`、`scan`、`branch` 与 `source`。条件之间为 AND；`branch` 可增加 OR 分支。
+
+### identity 段
+
+`[identity]` 是虚拟身份提取判据，使用与 `[hookers]` 同构的块式语法，每条以 `[id]` 开始：
+
+```text
+[id]
+kind wechat
+chan host
+pattern stream.weixin.qq.com
+param uin
+min_len 5
+source 调研记录 #2026-11-23 ...
+```
+
+| 字段 | 说明 |
+|---|---|
+| `kind` | 身份类型名（`wechat`、`baidunetdisk`、`huaweinetdisk` …），随输出原样返回；缺省时回退为 `param` 名 |
+| `chan` | gate 字段：`host` / `sni` / `url` / `ua` / `refer`，判据先在该字段里找 `pattern` |
+| `pattern` | gate 子串（不区分大小写）。空表示不挑字段，任何报文里出现 `param=` 都算（太宽，生成器不应产出） |
+| `param` | 要提取的参数名（必填）。gate 命中后，在 url / referer / ua 三处找 `param=<值>` |
+| `min_len` | 值长度下限；0 表示按 param 缺省 4 |
+| `app` | 关联应用号；`0` 表示仅记录身份，不关联应用 |
+| `source` | 来源留痕，引擎不消费 |
+
+语义：值做 `%XX` 百分号解码后，作为「这台客户端的一个虚拟身份」写入身份池（按客户端地址、类型、值去重，只更新时间戳），每 7 天过期（`APPDFI_IDENTITY_TTL` 毫秒可调，范围 1 小时..30 天；`APPDFI_NO_IDENTITY` 非空且非 0 可整体禁用）。设备视图在 `devices` 输出每行追加 `"identities":[{"kind":...,"val":...,"app":...,"last_ms":...}]`，按 `last_ms` 从新到旧、每设备最多 8 条。
+
+判据字段（哪些 host 上带哪些账号参数）依据私有调研记录核对（记录不入库，见仓库 gitignore 的 private/ 目录约定），不是从报文归纳的；提取与应用识别是两条独立产品线——记身份不影响应用归属，应用归属也不要求有身份。
+
+v1 已知边界：
+
+- 只处理流未识别（unknown）期间的包：流一旦定下应用归属就不再进这条路径，识别之后才出现的账号参数拿不到。身份参数几乎总是随首请求出现，这是边界不是 bug。
+- 只提取 HTTP 明文参数（请求行的 query、Referer、UA）；HTTPS/QUIC 载荷不可见，SNI 只能当 gate 用，账号本身拿不到。
 
 ### meta 段
 

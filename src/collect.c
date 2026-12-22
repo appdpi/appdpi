@@ -7,6 +7,7 @@
 #include "matcher.h"
 #include "flow.h"
 #include "geoip.h"
+#include "identity.h"
 #include "pkt.h"
 #include "rules.h"
 #include "stats.h"
@@ -123,6 +124,22 @@ void collector_set_logx(struct collector *c, struct logx *l)
         c->logx = l;
 }
 
+/* ---- 虚拟身份提取的落库回调 -------------------------------------------
+ * collect 路径里每次提取的客户端地址/时钟打包成 sink 传下去。类型放在
+ * 文件级是因为回调指针签名只有 void*。 */
+struct id_sink {
+    uint8_t       ipver;
+    const uint8_t *addr;
+    int64_t       now;
+};
+
+static void idpool_put_cb(const char *kind, const char *val, uint16_t app,
+                          void *ud)
+{
+    const struct id_sink *s = ud;
+    idpool_put(s->ipver, s->addr, kind, val, app, s->now);
+}
+
 /* 池满淘汰/显式删除不会走 settle_cb：把这条流还没结算的实时计数撤掉。
  * 正常老化会先结算，live_dims 已经是 0，这里什么也不做。 */
 static void live_evict_cb(struct flow *f, void *ud)
@@ -199,6 +216,7 @@ struct collector *collector_new(const struct collector_opts *o, struct stats *st
     c->last_ts = 0;
     c->first_ts = 0;
     ipmap_init();
+    idpool_init();
     return c;
 }
 
@@ -1327,6 +1345,29 @@ static void try_identify(struct collector *c, struct flow *f, const struct pkt_i
             if (id == APP_UNKNOWN && dctx.payload && dctx.payload_len)
                 id = rules_proto_match(c->rf, (uint8_t)f->key.proto,
                                        dctx.dport, dctx.payload, dctx.payload_len);
+        }
+        /* 虚拟身份提取：独立于应用归属的产品线（账号参数归因）。判据在
+         * 规则包 [identity] 段，rs 无该段时 rules_extract_identity 恒返回
+         * 0。客户端地址按 collector 的口径：to_server 时源端是内网终端，
+         * 否则目的端是。
+         *
+         * 只在 DPI 还在处理的包里做——流一旦 FLOW_IDENTIFIED 就不再进这条
+         * 路径，识别之后才出现的账号参数拿不到。这是 v1 的已知边界，不是
+         * bug：身份参数几乎总是随首请求（HTTP GET / TLS SNI 同包）出现。 */
+        if (c->rf && c->rf->n_idrules &&
+            (info.host[0] || info.sni[0] || info.url[0] || info.ua[0])) {
+            struct id_sink sink = {
+                pi->ipver,
+                to_server ? (const uint8_t *)pi->src.v6
+                          : (const uint8_t *)pi->dst.v6,
+                ts_ms
+            };
+            uint32_t nid = rules_extract_identity(c->rf, &info, idpool_put_cb,
+                                                  &sink);
+            if (nid && debug_on(&dbg_dpi, "APPDFI_DEBUG_DPI"))
+                fprintf(stderr,
+                        "  identity: 本包提取 %u 条身份（池内 %d 条）\n",
+                        nid, idpool_size());
         }
         if (debug_on(&dbg_dpi, "APPDFI_DEBUG_DPI"))
             fprintf(stderr, "  ident: domain='%s' sni='%s' host='%s' ua='%s' proto=%u dport=%u -> id=%u\n",

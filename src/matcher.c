@@ -199,7 +199,8 @@ static int m_hooker(struct dpi_ctx *ctx, struct dpi_matcher *self)
     uint16_t id = rules_match_hooker_full(ctx->rules, ctx->payload,
                                           ctx->payload_len, ctx->sport,
                                           ctx->dport, ctx->pkt_index,
-                                          ctx->to_server ? 1 : 0);
+                                          ctx->to_server ? 1 : 0,
+                                          ctx->proto);
     return id ? hit(ctx, id, IDENT_PAYLOAD) : 0;
 }
 

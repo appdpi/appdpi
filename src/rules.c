@@ -1181,6 +1181,7 @@ void rules_free(struct rule_set *rs)
      * 面板改一次配置就 SIGHUP 一次）。ASAN 跑测试时直接报出来了 */
     free(rs->exts);
     free(rs->protos);
+    free(rs->idrules);
     free(rs);
 }
 
@@ -2853,6 +2854,11 @@ static void hook_block_flush(struct rule_set *rs, struct hooker *h, uint32_t *n_
 static int hook_block_parse_field(struct rule_set *rs, struct hooker **hp, char *p,
                           int lineno, uint32_t *n_rules);
 
+/* v3 [identity] 块解析辅助函数（定义在文件后部） */
+static void id_block_flush(struct rule_set *rs, struct idrule *id, int *open);
+static int id_block_parse_field(struct rule_set *rs, struct idrule *id, int *open,
+                                char *p, int lineno);
+
 int rules_load_rulepack(struct rule_set *rs, const char *path)
 {
     FILE *fp = fopen(path, "r");
@@ -2865,7 +2871,8 @@ int rules_load_rulepack(struct rule_set *rs, const char *path)
     int need_header = 0;
     uint32_t n_app = 0, n_rule = 0, n_skip = 0;
     uint32_t n_ja3 = 0, n_rfc = 0, n_hook = 0, n_sub = 0, n_pw = 0;
-    uint32_t n_ext = 0, n_proto = 0;
+    uint32_t n_ext = 0, n_proto = 0, n_idrule = 0;
+    uint32_t n_hook_before_magic = 0;
     int n_unknown = 0;
     /* 未加载段的名字。分两类：构建期消费的元数据段（[meta] [categories] …）
      * 与真正不认识的段。日志里只说"未知段 7"会让人以为规则包坏了，其实
@@ -2876,6 +2883,10 @@ int rules_load_rulepack(struct rule_set *rs, const char *path)
     /* v3 单文件：TSV 段沿用 v1 语义，[hookers] 段走块解析。 */
     int v3_mode = 0;
     struct hooker *v3_h = NULL;
+    /* [identity] 当前未收尾的块；同一加载器，块标记是 [id] */
+    struct idrule v3_id;
+    int v3_id_open = 0;
+    memset(&v3_id, 0, sizeof(v3_id));
     int v3_meta_sha = 0;      /* [meta] 里见过 inputs_sha256 */
 
     while (fgets(line, sizeof(line), fp)) {
@@ -2904,6 +2915,19 @@ int rules_load_rulepack(struct rule_set *rs, const char *path)
             if (v3_mode && v3_h) {
                 hook_block_flush(rs, v3_h, &n_hook);
                 v3_h = NULL;
+            }
+            if (v3_mode)
+                id_block_flush(rs, &v3_id, &v3_id_open);
+            if (v3_mode && !strcmp(line, "[id]")) {
+                /* [identity] 段内的块起始行；上一个块已在上面收尾 */
+                memset(&v3_id, 0, sizeof(v3_id));
+                v3_id_open = 1;
+                /* 与 [rule] 行同一口径：块行不是列名行。缺这行的话，
+                 * [identity] 进段时留下的 need_header 会把每个段（换段
+                 * 后的第一个块）的首个字段行——几乎总是 `kind ...`——
+                 * 当成列名行吃掉，那个块的身份类型就落回 param 名。 */
+                need_header = 0;
+                continue;
             }
             if (!strcmp(line, "[meta]")) {
                 /* [meta] 是 key<TAB>value，没有列名行 */
@@ -2936,6 +2960,22 @@ int rules_load_rulepack(struct rule_set *rs, const char *path)
                 /* [protocols]: proto app_id signature port layer source
                  * 端口 + 载荷的启发式判据，比 [rules] 弱，排在匹配链最后 */
                 seg = 10;
+            }
+            else if (!strcmp(line, "[identity]")) {
+                /* [identity]: v3 块段（[id]），虚拟身份提取判据。
+                 * 只做提取，不参与应用归属——语义见 struct idrule。 */
+                seg = 11;
+                need_header = 0;
+            }
+            else if (!strcmp(line, "[magic]")) {
+                /* [magic]: 无分派触发器的内容魔数判据（提取器的第二产出）。
+                 * 块格式与 [hookers] 完全同构，走同一个 hook_block_parse_field；
+                 * 块内没有 trigger 行 → n_first=0 → finalize 时自动落 hook_any
+                 * 链，排在首字节分桶之后匹配——语义正是"无分派通道"：
+                 * 有更具体证据时它们不参与，兜住分派表漏掉的内容魔数。 */
+                seg = 12;
+                need_header = 0;
+                n_hook_before_magic = n_hook;
             }
 
             else {
@@ -2996,8 +3036,8 @@ int rules_load_rulepack(struct rule_set *rs, const char *path)
         /* [hookers]: 代码判据。列见 docs/rulepack.md：
          * id trigger trigger_value cond_count confidence cond1_off cond1_w
          * cond1_v cond2_off cond2_w cond2_v app_id app_name source setpoint */
-        if (seg == 5 && v3_mode) {
-            /* v3：[hookers] 段走块解析 */
+        if ((seg == 5 || seg == 12) && v3_mode) {
+            /* v3：[hookers] / [magic] 段共用块解析（同一套块格式） */
             char *q = line;
             while (*q == ' ' || *q == '\t')
                 q++;
@@ -3331,6 +3371,15 @@ int rules_load_rulepack(struct rule_set *rs, const char *path)
             continue;
         }
 
+        if (seg == 11 && v3_mode) {
+            /* [identity]：块字段（app/chan/pattern/param/kind/min_len/source） */
+            char *q = line;
+            while (*q == ' ' || *q == '\t')
+                q++;
+            id_block_parse_field(rs, &v3_id, &v3_id_open, q, n_idrule + 1);
+            continue;
+        }
+
         if (seg == 1) {
             if (nf < 4)
                 continue;
@@ -3467,9 +3516,16 @@ int rules_load_rulepack(struct rule_set *rs, const char *path)
     }
     if (v3_mode) {
         hook_block_flush(rs, v3_h, &n_hook);
+        id_block_flush(rs, &v3_id, &v3_id_open);
+        n_idrule = rs->n_idrules;
         if (!v3_meta_sha)
             LOGW("v3 规则包 [meta] 缺 inputs_sha256 行: %s", path);
-        LOGI("  v3 [hookers] 块段: %u 条", n_hook);
+        LOGI("  v3 [hookers] 块段: %u 条", n_hook_before_magic);
+        if (n_hook > n_hook_before_magic)
+            LOGI("  v3 [magic] 块段: %u 条（并入 hooker 匹配链）",
+                 n_hook - n_hook_before_magic);
+        if (n_idrule)
+            LOGI("  v3 [identity] 块段: %u 条", n_idrule);
     }
     /* 索引统一在 rules_finalize 里建：用户包要在外部规则包之后再合并一次，
      * 那时还要重建一遍，放在这里就等于建两遍 */
@@ -3677,8 +3733,11 @@ static int hook_block_parse_field(struct rule_set *rs, struct hooker **hp, char 
         } else if (!strncmp(p, "trigger any", 11)) {
             h->n_first = 0;
         } else if (!strncmp(p, "trigger dir ", 12)) {
-            /* 方向触发（tcpfwdkey/tcprevkey 通道的方向属性），同时按 any 处理。 */
-            h->n_first = 0;
+            /* 方向触发：tcpfwdkey/tcprevkey 通道的方向属性。
+             * 与 first_byte 可共存（r8 恢复行都是 first+dir+proto 组合），
+             * 不再清 n_first——旧语义里 dir 是整表的属性、块里不会同时写
+             * first；新格式两者同现，清掉会把 first 桶判据变成 any 链，
+             * 任何首字节都参与条件比较（实测全零 UDP 载荷被误归）。 */
             const char *d = p + 12;
             while (*d == ' ') d++;
             if (!strncasecmp(d, "c2s", 3))
@@ -3687,6 +3746,17 @@ static int hook_block_parse_field(struct rule_set *rs, struct hooker **hp, char 
                 h->dir = 2;
             else
                 LOGW("hook:%d trigger dir 值未知，按不限方向处理", lineno);
+        } else if (!strncmp(p, "trigger proto ", 14)) {
+            /* 协议触发：分派键库的协议身份（TCP 正向/反向、UDP 各一张表）。
+             * proto 与 dir 一样是元数据，不影响 n_first/first[]。 */
+            const char *d = p + 14;
+            while (*d == ' ') d++;
+            if (!strncasecmp(d, "tcp", 3))
+                h->proto = 6;
+            else if (!strncasecmp(d, "udp", 3))
+                h->proto = 17;
+            else
+                LOGW("hook:%d trigger proto 值未知，按不限协议处理", lineno);
         } else if (!strncmp(p, "trigger first_byte ", 19)) {
             char *q = p + 19;
             while (*q && h->n_first < 8) {
@@ -3801,6 +3871,163 @@ static int hook_block_parse_field(struct rule_set *rs, struct hooker **hp, char 
     return 1;
 }
 
+/* ---- v3 [identity]：虚拟身份提取判据 ----------------------------------
+ *
+ * 与 [hookers] 块解析同构，但字段集小得多。校验口径：
+ *   - param 必填且为合法标识符形态（长度 1..ID_PARAM_MAX-1）；
+ *   - chan 必须是已知字段；pattern 可空——空表示不挑 host，任何报文里
+ *     出现 param= 都算（太宽，生成器不应产出，引擎也不拦）；
+ *   - app 允许 0（只记身份，不关联应用）。
+ * 无效块丢弃并告警，不影响其余规则加载。 */
+
+static struct idrule *idrule_alloc(struct rule_set *rs)
+{
+    if (rs->n_idrules == rs->cap_idrules) {
+        uint32_t cap = rs->cap_idrules ? rs->cap_idrules * 2 : 16;
+        struct idrule *p = realloc(rs->idrules, cap * sizeof(*p));
+        if (!p)
+            return NULL;
+        rs->idrules = p;
+        rs->cap_idrules = cap;
+    }
+    struct idrule *id = &rs->idrules[rs->n_idrules++];
+    memset(id, 0, sizeof(*id));
+    return id;
+}
+
+static void id_block_flush(struct rule_set *rs, struct idrule *id, int *open)
+{
+    if (!rs || !open || !*open)
+        return;
+    *open = 0;
+    if (!id->param[0]) {
+        if (id->pattern[0] || id->kind[0] || id->app)
+            LOGW("identity: 块缺 param，整块丢弃");
+        return;
+    }
+    struct idrule *dst = idrule_alloc(rs);
+    if (!dst)
+        return;
+    *dst = *id;
+}
+
+static int id_block_parse_field(struct rule_set *rs, struct idrule *id, int *open,
+                                char *p, int lineno)
+{
+    (void)rs;
+    (void)open;   /* 开/关由调用方（[id] 标记行）管，字段行只填内容 */
+    if (!strncmp(p, "kind ", 5)) {
+        char *v = p + 5;
+        while (*v == ' ') v++;
+        snprintf(id->kind, sizeof(id->kind), "%s", v);
+    } else if (!strncmp(p, "app ", 4)) {
+        id->app = (uint16_t)strtoul(p + 4, NULL, 0);
+    } else if (!strncmp(p, "chan ", 5)) {
+        char *v = p + 5;
+        while (*v == ' ') v++;
+        if (!strcasecmp(v, "host")) id->chan = IDCH_HOST;
+        else if (!strcasecmp(v, "sni")) id->chan = IDCH_SNI;
+        else if (!strcasecmp(v, "url")) id->chan = IDCH_URL;
+        else if (!strcasecmp(v, "ua")) id->chan = IDCH_UA;
+        else if (!strcasecmp(v, "refer")) id->chan = IDCH_REFER;
+        else {
+            LOGW("id:%d chan 未知(%s)，按 host 处理", lineno, v);
+            id->chan = IDCH_HOST;
+        }
+    } else if (!strncmp(p, "pattern ", 8)) {
+        char *v = p + 8;
+        while (*v == ' ') v++;
+        snprintf(id->pattern, sizeof(id->pattern), "%s", v);
+    } else if (!strncmp(p, "param ", 6)) {
+        char *v = p + 6;
+        while (*v == ' ') v++;
+        snprintf(id->param, sizeof(id->param), "%s", v);
+    } else if (!strncmp(p, "min_len ", 8)) {
+        id->min_len = (uint8_t)strtoul(p + 8, NULL, 0);
+    }
+    /* source 行：来源留痕（生成器写），引擎不消费 */
+    return 1;
+}
+
+/* 从 str 中找 param=<值> 并百分号解码到 out。参数前可以是 ? & 或行首；
+ * 值读到 & 空格 # 或缓冲尽头。返回值长度（0=没找到）。 */
+static size_t id_param_value(const char *str, const char *param,
+                             char *out, size_t outsz)
+{
+    size_t plen = strlen(param);
+    const char *s = str;
+    while (s && *s) {
+        s = strstr(s, param);
+        if (!s)
+            return 0;
+        /* 必须是参数名完整出现：前一个字符是 ? 或 & ，下一个是 = */
+        if ((s == str || s[-1] == '?' || s[-1] == '&') && s[plen] == '=') {
+            const char *v = s + plen + 1;
+            size_t n = 0;
+            while (*v && *v != '&' && *v != ' ' && *v != '#' &&
+                   n + 1 < outsz) {
+                if (v[0] == '%' && isxdigit((unsigned char)v[1]) &&
+                    isxdigit((unsigned char)v[2])) {
+                    char hex[3] = { v[1], v[2], 0 };
+                    out[n++] = (char)strtol(hex, NULL, 16);
+                    v += 3;
+                } else {
+                    out[n++] = *v++;
+                }
+            }
+            out[n] = '\0';
+            return n;
+        }
+        s += plen;      /* 命中同名子串但不是参数形态，继续找下一个 */
+    }
+    return 0;
+}
+
+uint32_t rules_extract_identity(const struct rule_set *rs,
+                                const struct payload_info *pi,
+                                void (*idfn)(const char *kind, const char *val,
+                                             uint16_t app, void *ud),
+                                void *ud)
+{
+    if (!rs || !pi || !idfn || rs->n_idrules == 0)
+        return 0;
+    /* chan 挑字段：判据先在 chan 指定的字段里找到 pattern，再从
+     * url / referer / ua 三处找 param=（身份参数只在这三处出现）。 */
+    const char *gate = NULL;
+    const char *cand[3];
+    int ncand = 0;
+    uint32_t hits = 0;
+    char val[ID_VAL_MAX];
+
+    for (uint32_t k = 0; k < rs->n_idrules; k++) {
+        const struct idrule *r = &rs->idrules[k];
+        switch (r->chan) {
+        case IDCH_HOST:  gate = pi->host;    break;
+        case IDCH_SNI:   gate = pi->sni;     break;
+        case IDCH_URL:   gate = pi->url;     break;
+        case IDCH_UA:    gate = pi->ua;      break;
+        case IDCH_REFER: gate = pi->referer; break;
+        default:         gate = NULL;        break;
+        }
+        if (!gate || !gate[0])
+            continue;
+        if (r->pattern[0] && strcasestr(gate, r->pattern) == NULL)
+            continue;
+        ncand = 0;
+        if (pi->url[0])     cand[ncand++] = pi->url;
+        if (pi->referer[0]) cand[ncand++] = pi->referer;
+        if (pi->ua[0])      cand[ncand++] = pi->ua;
+        for (int c = 0; c < ncand; c++) {
+            size_t n = id_param_value(cand[c], r->param, val, sizeof(val));
+            if (n == 0 || n < (r->min_len ? r->min_len : 4))
+                continue;
+            idfn(r->kind[0] ? r->kind : r->param, val, r->app, ud);
+            hits++;
+        }
+    }
+    return hits;
+}
+
 /* 序号条件：pkt_index==0 表示调用方不知道序号，这类规则一律不参与，
  * 否则会把「首包判据」错用到后面的包上。 */
 static int pkt_ok(const struct hooker *h, uint32_t pkt_index)
@@ -3826,9 +4053,19 @@ static int dir_ok(const struct hooker *h, int to_server)
     return (h->dir == 1) == (to_server != 0);
 }
 
+/* 协议门：0=不限；6=仅 TCP；17=仅 UDP。
+ * proto=0（调用方不知道协议）时不参与——与 dir/序号的口径一致。 */
+static int proto_ok(const struct hooker *h, uint8_t proto)
+{
+    if (!h->proto || !proto)
+        return 1;
+    return h->proto == proto;
+}
+
 uint16_t rules_match_hooker_full(const struct rule_set *rs, const uint8_t *p,
                                  size_t len, uint16_t sport, uint16_t dport,
-                                 uint32_t pkt_index, int to_server)
+                                 uint32_t pkt_index, int to_server,
+                                 uint8_t proto)
 {
     if (!rs || !p || len == 0)
         return 0;
@@ -3837,7 +4074,8 @@ uint16_t rules_match_hooker_full(const struct rule_set *rs, const uint8_t *p,
     if (cand) {
         for (uint32_t k = 0; k < rs->n_hook_first[b0]; k++) {
             const struct hooker *h = &rs->hookers[cand[k]];
-            if (pkt_ok(h, pkt_index) && dir_ok(h, to_server)) {
+            if (pkt_ok(h, pkt_index) && dir_ok(h, to_server) &&
+                proto_ok(h, proto)) {
                 uint16_t r = hooker_try(h, p, len);
                 if (r)
                     return r;
@@ -3846,7 +4084,8 @@ uint16_t rules_match_hooker_full(const struct rule_set *rs, const uint8_t *p,
     }
     for (uint32_t k = 0; k < rs->n_hook_any; k++) {
         const struct hooker *h = &rs->hookers[rs->hook_any[k]];
-        if (pkt_ok(h, pkt_index) && dir_ok(h, to_server)) {
+        if (pkt_ok(h, pkt_index) && dir_ok(h, to_server) &&
+            proto_ok(h, proto)) {
             uint16_t r = hooker_try(h, p, len);
             if (r)
                 return r;
@@ -3856,7 +4095,8 @@ uint16_t rules_match_hooker_full(const struct rule_set *rs, const uint8_t *p,
         const struct hooker *h = &rs->hookers[rs->hook_port[k]];
         int hit = (h->port_lo <= sport && sport <= h->port_hi) ||
                   (h->port_lo <= dport && dport <= h->port_hi);
-        if (hit && pkt_ok(h, pkt_index) && dir_ok(h, to_server)) {
+        if (hit && pkt_ok(h, pkt_index) && dir_ok(h, to_server) &&
+            proto_ok(h, proto)) {
             uint16_t r = hooker_try(h, p, len);
             if (r)
                 return r;

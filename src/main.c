@@ -13,6 +13,7 @@
 #include "geoip.h"
 #include "cdn.h"
 #include "hostinfo.h"
+#include "identity.h"
 #include "ipmap.h"
 #include "netseg.h"
 #include "rate.h"
@@ -793,6 +794,11 @@ static void collect_dev(const struct dev_stat *d, void *arg)
     r->mss_sum = d->mss_sum;
     r->mss_n = d->mss_n;
     r->retrans = d->retrans;
+    /* PCDN 行为兜底（v1）：重算发生在发布前（live_recount →
+     * stats_pcdn_recount），这里只搬运，不算 */
+    r->pcdn_like = d->pcdn_like;
+    r->pcdn_peers = d->pcdn_peers;
+    r->pcdn_up = d->pcdn_up;
     r->online_ms = d->last_seen - d->first_seen;
     r->last_seen = d->last_seen;
     /* 在用的判定：邻居表/租约里还有这一条，或这个地址在回看窗口内产生过
@@ -1151,6 +1157,15 @@ static void merge_devs_by_mac(struct dev_row *rows, uint32_t *pn)
             if (rows[j].in_bytes + rows[j].out_bytes >
                 rows[i].in_bytes + rows[i].out_bytes)
                 rows[i].top_app = rows[j].top_app;
+            /* 行为疑似标志按地址 OR：任一地址判为疑似，这台设备就算。
+             * 证据字段取两行里更强的一份（对端数、上行占比都是"越高越
+             * 可疑"，直接取大）。 */
+            if (rows[j].pcdn_like)
+                rows[i].pcdn_like = 1;
+            if (rows[j].pcdn_peers > rows[i].pcdn_peers)
+                rows[i].pcdn_peers = rows[j].pcdn_peers;
+            if (rows[j].pcdn_up > rows[i].pcdn_up)
+                rows[i].pcdn_up = rows[j].pcdn_up;
             /* 地址并集：两行都是"在用地址"的列表（collect_dev 已经筛过），
              * 本机的 v4 行与 v6 行各自都把整张网卡的地址收进来了，所以要先
              * 去重。总数与分族计数在 dev_row_display 里统一重算，这里只并
@@ -2560,6 +2575,9 @@ static void live_count_flow(struct flow *f, void *arg)
 
 static void live_recount(struct stats *st, struct flow_table *ft)
 {
+    /* PCDN 行为兜底重算：只依赖累计的 peer 表，与流表无关，放在最前面
+     * ——ft 为空（尚未建表）时也不能漏掉这一轮。 */
+    stats_pcdn_recount(st);
     if (!ft)
         return;
     /* 实时连接 top-N 是每拍的投影，不是跨拍累积的窗口。原先没有清空，
@@ -2605,6 +2623,7 @@ static void report_tick(void *ud)
         static long long last_ipmap_flush;
         if (now_ms - last_ipmap_flush >= 60000) {
             ipmap_flush((uint64_t)now_ms);
+            idpool_flush(now_ms);
             last_ipmap_flush = now_ms;
         }
     }
@@ -3004,6 +3023,87 @@ done:
     free(grp);
 }
 
+/* ---- 设备行的虚拟身份（[identity] 段的展示端） ------------------------
+ *
+ * 采集侧把「载荷里出现 uin=/vuin= 这类账号参数」记到客户端地址名下
+ * （identity.c 的池），这里在 devices 段的每行设备上按主地址查出来追加
+ * 输出。身份是地址的属性，设备行可能按 MAC 合并了多个地址——只查主地址
+ * r->ip，与面板"这台终端是谁"的口径一致；合并进来的其它地址在 ips 段
+ * 有各自的行，那里不重复这份字段。
+ *
+ * ctl/报告路径，不是热路径：地址在 dev_row 里只有字符串形式，解析回
+ * 二进制走 inet_pton。查询与输出都在栈上，不分配。 */
+#define DEV_IDENTITIES_MAX 8
+
+/* 一条待输出的身份。idpool 的槽位会被采集线程并发改写（put 原地更新
+ * last_ms、池满时淘汰重写），指针不能跨查询保存——回调里把值拷进本地
+ * 定长缓冲，输出用的永远是这份快照。 */
+struct dev_ident {
+    char     kind[IDPOOL_KIND_MAX];
+    char     val[IDPOOL_VAL_MAX];
+    uint16_t app;
+    int64_t  last_ms;
+};
+
+struct dev_ident_bag {
+    struct dev_ident e[DEV_IDENTITIES_MAX];
+    int n;
+};
+
+/* idpool_query 的收集回调：查询已按 last_ms 从新到旧交，装满 8 条就停 */
+static int dev_ident_collect(const char *kind, const char *val, uint16_t app,
+                             int64_t first_ms, int64_t last_ms, void *ud)
+{
+    (void)first_ms;
+    struct dev_ident_bag *bag = ud;
+    if (bag->n >= DEV_IDENTITIES_MAX)
+        return 1;                       /* 截断：只要最近活跃的几条 */
+    struct dev_ident *d = &bag->e[bag->n++];
+    snprintf(d->kind, sizeof(d->kind), "%s", kind);
+    snprintf(d->val, sizeof(d->val), "%s", val);
+    d->app = app;
+    d->last_ms = last_ms;
+    return 0;
+}
+
+/* 把主地址解析成 idpool 的键形态（16 字节）。池的键是 pkt_info 里
+ * src/dst 联合体的 16 字节视图：v4 只占前 4 字节（pkt_parse 对整个
+ * pkt_info 先 memset，其余 12 字节恒为 0），v6 占满 16 字节。这里
+ * memset 后按族填入，两边才能对上。 */
+static int dev_ident_key(const struct dev_row *r, uint8_t ipver, uint8_t out[16])
+{
+    memset(out, 0, 16);
+    if (ipver == 4)
+        return inet_pton(AF_INET, r->ip, out) == 1;
+    if (ipver == 6)
+        return inet_pton(AF_INET6, r->ip, out) == 1;
+    return 0;
+}
+
+/* 在设备行对象收尾处追加 "identities":[...]。没有身份时什么都不输出——
+ * 面板与旧读端按缺字段处理，空数组只会让每行多 16 字节。 */
+static void dev_identities_emit(FILE *f, const struct dev_row *r)
+{
+    uint8_t key[16];
+    if (!r->ip[0] || !dev_ident_key(r, r->ipver, key))
+        return;
+    struct dev_ident_bag bag;
+    memset(&bag, 0, sizeof(bag));
+    idpool_query(r->ipver, key, dev_ident_collect, &bag);
+    if (!bag.n)
+        return;
+    fprintf(f, ",\"identities\":[");
+    for (int i = 0; i < bag.n; i++) {
+        fprintf(f, "%s{\"kind\":", i ? "," : "");
+        jsonq_puts(f, bag.e[i].kind);
+        fprintf(f, ",\"val\":");
+        jsonq_puts(f, bag.e[i].val);
+        fprintf(f, ",\"app\":%u,\"last_ms\":%lld}",
+                (unsigned)bag.e[i].app, (long long)bag.e[i].last_ms);
+    }
+    fputc(']', f);
+}
+
 static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                       int doc, int *first)
 {
@@ -3206,7 +3306,20 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                             r->clnt_n);
                 if (r->mss_n)
                     fprintf(f, ",\"mss\":%u", r->mss_sum / r->mss_n);
-                fprintf(f, ",\"retrans\":%u}", r->retrans);
+                fprintf(f, ",\"retrans\":%u", r->retrans);
+                /* PCDN/转发型节点行为兜底（v1）：设备级疑似标志 + 证据。
+                 * 只在判为疑似时输出——绝大多数设备没有这个字段，行宽
+                 * 不为它买单（与 identities 的"无数据不出字段"同一规则）。
+                 * up_ratio 是小数（万分比换算），读端只做展示/复核用，
+                 * v1 不参与归属。 */
+                if (r->pcdn_like)
+                    fprintf(f, ",\"pcdn_like\":{\"peers\":%u,\"up_ratio\":%.2f}",
+                            (unsigned)r->pcdn_peers,
+                            (double)r->pcdn_up / 10000.0);
+                /* 虚拟身份：这台终端最近用过的账号（[identity] 段提取，
+                 * identity.c 落池）。放在行尾，读端按缺字段兼容。 */
+                dev_identities_emit(f, r);
+                fputc('}', f);
             }
             free(g_devrows);
             g_devrows = NULL;
@@ -10841,6 +10954,9 @@ int main(int argc, char **argv)
          * "三无行"之后更明显：整段 devices 直接空掉，裸 IP 链路用例就是
          * 这么红的）。 */
         g_report_now_ms = collector_last_ts(c);
+        /* stdout 路径没有"发布"这一步，重算（含 PCDN 行为兜底）在这里补，
+         * 与 --out / 控制线程两条路的口径保持一致 */
+        live_recount(st, collector_flow_table(c));
         report(st, show, topn, json);
     }
 

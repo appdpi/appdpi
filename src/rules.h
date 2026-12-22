@@ -83,6 +83,11 @@ struct hooker {
      *  tcpfwdkey/tcprevkey 是两张独立的表，方向是表本身的属性；
      * SIP 的 INVITE 只该在请求方向匹配、SIP/ 只该在响应方向匹配。 */
     uint8_t  dir;
+    /* 协议门：0=不限，6=仅 TCP，17=仅 UDP。分派键表原本就按协议分库
+     * （TCP 正向/反向、UDP 各一张），恢复首字节时把库身份带回来——
+     * 没有这道门，TCP 通道的首字节会在 UDP 载荷上参与匹配（实测把
+     * 全零 UDP 载荷误归给用同一首字节的 TCP 应用）。 */
+    uint8_t  proto;
     uint16_t len_eq;        /* 载荷长度必须等于此值，0 表示不限 */
     uint16_t len_gt;        /* 载荷长度必须大于此值，0 表示不限 */
     uint16_t len_lt;        /* 载荷长度必须小于此值，0 表示不限。不能表达「<0」，
@@ -100,6 +105,7 @@ struct hooker {
 
 struct domain_index;
 struct contains_ac;
+struct payload_info;   /* classify.h；这里只用指针，避免头依赖 */
 
 /* 一条扩展名记录。ext 全小写保存，比较时不区分大小写：表里
  * .MP3 与 .mp3 都出现过，按字节比较会漏。 */
@@ -155,6 +161,40 @@ struct proto_sig {
     uint8_t  layer;
     uint8_t  sig[32];
     uint8_t  sig_len;
+};
+
+/* [identity]：虚拟身份提取判据（账号参数归因通道）。
+ *
+ * 语义：在 chan 指定的载荷字段里找到 pattern 子串（不区分大小写）后，
+ * 依次在 url / referer / ua 里找「param=<值>」，把值（%XX 解码后）作为
+ * 这台客户端的一个虚拟身份记下来。识别身份不影响应用归属——
+ * m_identity 一类匹配器会反过来让「有账号的流」被误判成该应用；
+ * 提取只发生在归属判定之后（collect.c）。
+ *
+ * 种子判据按私有调研记录核对（详见 private/ 调研文档，不入库），不是从
+ * 报文归纳的：字段语义（哪些 host 上带账号参数）依赖对站点行为的观测。
+ */
+#define ID_PATTERN_MAX 64
+#define ID_PARAM_MAX   32
+#define ID_KIND_MAX    24
+#define ID_VAL_MAX     48
+
+/* chan：判据在哪个字段里找 pattern。与 payload_info 字段一一对应 */
+enum id_chan {
+    IDCH_HOST = 0,   /* info.host（HTTP Host 头） */
+    IDCH_SNI  = 1,   /* info.sni（TLS SNI） */
+    IDCH_URL  = 2,   /* info.url（请求行 path?query） */
+    IDCH_UA   = 3,   /* info.ua */
+    IDCH_REFER = 4   /* info.referer */
+};
+
+struct idrule {
+    uint16_t app;              /* 关联应用（0 = 不关联，仅记录） */
+    uint8_t  chan;             /* enum id_chan */
+    uint8_t  min_len;          /* 值长度下限（0 = 按 param 缺省 4） */
+    char     pattern[ID_PATTERN_MAX];
+    char     param[ID_PARAM_MAX];
+    char     kind[ID_KIND_MAX];/* 身份类型（wechat / qq / 115netdisk …） */
 };
 
 struct rule_set {
@@ -281,6 +321,12 @@ struct rule_set {
     uint32_t          n_protos;
     uint32_t          cap_protos;
 
+    /* [identity]：虚拟身份提取判据。只做提取，不参与应用归属判定
+     * （见 struct idrule 注释）。 */
+    struct idrule    *idrules;
+    uint32_t          n_idrules;
+    uint32_t          cap_idrules;
+
     int n_errors;
 };
 
@@ -333,6 +379,14 @@ const struct app *app_lookup(const struct app_db *db, uint16_t id);
  * struct proto_sig 上面那段注释。proto 用 socket 常量：6=TCP 17=UDP。 */
 uint16_t rules_proto_match(const struct rule_set *rs, uint8_t proto,
                            uint16_t dport, const uint8_t *payload, size_t len);
+
+/* [identity]：按 payload_info 提取虚拟身份。命中回调 idfn(kind, value,
+ * app, ud)。返回提取条数；rs 无 identity 判据时恒为 0。 */
+uint32_t rules_extract_identity(const struct rule_set *rs,
+                                const struct payload_info *pi,
+                                void (*idfn)(const char *kind, const char *val,
+                                             uint16_t app, void *ud),
+                                void *ud);
 uint16_t rules_match_port(const struct rule_set *rs, uint8_t proto, uint16_t dport);
 uint16_t rules_match_domain(const struct rule_set *rs, uint8_t proto, const char *host);
 /* 只查一张域名表。 SNI 匹配 与 Host 匹配 是两个独立函数：
@@ -380,11 +434,13 @@ uint16_t rules_match_hooker(const struct rule_set *rs, const uint8_t *p,
  * （里挂在 ipe_port_add_*watcher 上的处理器）。 */
 uint16_t rules_match_hooker_port(const struct rule_set *rs, const uint8_t *p,
                                  size_t len, uint16_t sport, uint16_t dport);
-/* 再带上「本方向报文序号」与「报文方向」：pkt_index 为 0 表示未知，序号条件
- * 不参与；to_server 为 -1 表示方向未知，dir 条件不参与。 */
+/* 再带上「本方向报文序号」「报文方向」与「协议」：pkt_index 为 0 表示未知，
+ * 序号条件不参与；to_server 为 -1 表示方向未知，dir 条件不参与；
+ * proto 为 0 表示协议未知，proto 条件不参与（协议门只在明确时收紧）。 */
 uint16_t rules_match_hooker_full(const struct rule_set *rs, const uint8_t *p,
                                  size_t len, uint16_t sport, uint16_t dport,
-                                 uint32_t pkt_index, int to_server);
+                                 uint32_t pkt_index, int to_server,
+                                 uint8_t proto);
 
 /* 统计信息 */
 struct rules_stats {
