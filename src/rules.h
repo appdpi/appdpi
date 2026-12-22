@@ -185,7 +185,13 @@ enum id_chan {
     IDCH_SNI  = 1,   /* info.sni（TLS SNI） */
     IDCH_URL  = 2,   /* info.url（请求行 path?query） */
     IDCH_UA   = 3,   /* info.ua */
-    IDCH_REFER = 4   /* info.referer */
+    IDCH_REFER = 4,  /* info.referer */
+    /* 二进制载荷通道：不依赖 payload_info 的文本字段，直接在原始载荷上跑
+     * pattern 形态的固定头判据，然后在命中后的固定偏移取「数字串」当身份
+     * （QQ 明文头的 uin 是十进制 ASCII）。pattern 字段复用为形态名：
+     * 目前只支持 "qqbin"——0x02 tag + 2B ver + 2B cmd + 2B seq + 1B uin_len
+     * + 数字 uin。载荷通道只能明文协议用，HTTPS 下不可见（与文本通道同界）。 */
+    IDCH_BODY = 5
 };
 
 struct idrule {
@@ -322,10 +328,12 @@ struct rule_set {
     uint32_t          cap_protos;
 
     /* [identity]：虚拟身份提取判据。只做提取，不参与应用归属判定
-     * （见 struct idrule 注释）。 */
+     * （见 struct idrule 注释）。has_body 标记存在二进制通道判据——
+     * collect 侧据此决定是否把原始载荷传给提取器。 */
     struct idrule    *idrules;
     uint32_t          n_idrules;
     uint32_t          cap_idrules;
+    uint8_t           idrules_has_body;
 
     int n_errors;
 };
@@ -380,10 +388,12 @@ const struct app *app_lookup(const struct app_db *db, uint16_t id);
 uint16_t rules_proto_match(const struct rule_set *rs, uint8_t proto,
                            uint16_t dport, const uint8_t *payload, size_t len);
 
-/* [identity]：按 payload_info 提取虚拟身份。命中回调 idfn(kind, value,
- * app, ud)。返回提取条数；rs 无 identity 判据时恒为 0。 */
+/* [identity]：按 payload_info 提取虚拟身份。payload/len 是原始载荷
+ * （二进制通道 IDCH_BODY 需要，文本通道可传 NULL）。命中回调
+ * idfn(kind, value, app, ud)。返回提取条数；rs 无判据时恒为 0。 */
 uint32_t rules_extract_identity(const struct rule_set *rs,
                                 const struct payload_info *pi,
+                                const uint8_t *payload, size_t len,
                                 void (*idfn)(const char *kind, const char *val,
                                              uint16_t app, void *ud),
                                 void *ud);

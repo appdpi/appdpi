@@ -3909,6 +3909,8 @@ static void id_block_flush(struct rule_set *rs, struct idrule *id, int *open)
     if (!dst)
         return;
     *dst = *id;
+    if (id->chan == IDCH_BODY)
+        rs->idrules_has_body = 1;
 }
 
 static int id_block_parse_field(struct rule_set *rs, struct idrule *id, int *open,
@@ -3930,6 +3932,7 @@ static int id_block_parse_field(struct rule_set *rs, struct idrule *id, int *ope
         else if (!strcasecmp(v, "url")) id->chan = IDCH_URL;
         else if (!strcasecmp(v, "ua")) id->chan = IDCH_UA;
         else if (!strcasecmp(v, "refer")) id->chan = IDCH_REFER;
+        else if (!strcasecmp(v, "body")) id->chan = IDCH_BODY;
         else {
             LOGW("id:%d chan 未知(%s)，按 host 处理", lineno, v);
             id->chan = IDCH_HOST;
@@ -3983,8 +3986,29 @@ static size_t id_param_value(const char *str, const char *param,
     return 0;
 }
 
+/* 二进制通道：QQ 明文头取 uin。形态（8000 端口登录/心跳的明文头）：
+ * 0x02 tag | 2B ver | 2B cmd | 2B seq = 7 字节，接着 1B uin_len、uin
+ * （十进制 ASCII，从偏移 8 起）。校验：tag=0x02、uin_len 3..12 且后续
+ * 全数字。命中失败按没找到处理——身份提取不返回错误。 */
+static size_t id_body_qq_uin(const uint8_t *p, size_t len, char *out, size_t cap)
+{
+    if (len < 8 || p[0] != 0x02 || cap < 16)
+        return 0;
+    uint8_t ul = p[7];
+    if (ul < 3 || ul > 12 || (size_t)8 + ul > len)
+        return 0;
+    for (uint8_t i = 0; i < ul; i++)
+        if (p[8 + i] < '0' || p[8 + i] > '9')
+            return 0;
+    size_t n = ul < cap - 1 ? ul : cap - 1;
+    memcpy(out, p + 8, n);
+    out[n] = 0;
+    return n;
+}
+
 uint32_t rules_extract_identity(const struct rule_set *rs,
                                 const struct payload_info *pi,
+                                const uint8_t *payload, size_t len,
                                 void (*idfn)(const char *kind, const char *val,
                                              uint16_t app, void *ud),
                                 void *ud)
@@ -4019,6 +4043,22 @@ uint32_t rules_extract_identity(const struct rule_set *rs,
         if (pi->ua[0])      cand[ncand++] = pi->ua;
         for (int c = 0; c < ncand; c++) {
             size_t n = id_param_value(cand[c], r->param, val, sizeof(val));
+            if (n == 0 || n < (r->min_len ? r->min_len : 4))
+                continue;
+            idfn(r->kind[0] ? r->kind : r->param, val, r->app, ud);
+            hits++;
+        }
+    }
+    /* 二进制通道：文本三处找不到参数时，若判据指定了形态且载荷可用，
+     * 在原始载荷上跑固定头判据。 */
+    if (hits == 0 && payload && len >= 9) {
+        for (uint32_t k = 0; k < rs->n_idrules; k++) {
+            const struct idrule *r = &rs->idrules[k];
+            if (r->chan != IDCH_BODY)
+                continue;
+            if (strcasecmp(r->pattern, "qqbin") != 0)
+                continue;
+            size_t n = id_body_qq_uin(payload, len, val, sizeof(val));
             if (n == 0 || n < (r->min_len ? r->min_len : 4))
                 continue;
             idfn(r->kind[0] ? r->kind : r->param, val, r->app, ud);

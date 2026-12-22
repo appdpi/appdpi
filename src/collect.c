@@ -1373,15 +1373,18 @@ static void try_identify(struct collector *c, struct flow *f, const struct pkt_i
          * 路径，识别之后才出现的账号参数拿不到。这是 v1 的已知边界，不是
          * bug：身份参数几乎总是随首请求（HTTP GET / TLS SNI 同包）出现。 */
         if (c->rf && c->rf->n_idrules &&
-            (info.host[0] || info.sni[0] || info.url[0] || info.ua[0])) {
+            (info.host[0] || info.sni[0] || info.url[0] || info.ua[0] ||
+             c->rf->idrules_has_body)) {
             struct id_sink sink = {
                 pi->ipver,
                 to_server ? (const uint8_t *)pi->src.v6
                           : (const uint8_t *)pi->dst.v6,
                 ts_ms
             };
-            uint32_t nid = rules_extract_identity(c->rf, &info, idpool_put_cb,
-                                                  &sink);
+            /* 二进制通道（IDCH_BODY）不依赖文本字段：判据存在时把原始载荷
+             * 一并传入（dctx.parsed 已确保 info 与 payload 同源）。 */
+            uint32_t nid = rules_extract_identity(c->rf, &info, data, data_len,
+                                                  idpool_put_cb, &sink);
             if (nid && debug_on(&dbg_dpi, "APPDFI_DEBUG_DPI"))
                 fprintf(stderr,
                         "  identity: 本包提取 %u 条身份（池内 %d 条）\n",

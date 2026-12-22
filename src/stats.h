@@ -381,6 +381,7 @@ void stats_peer_settle(struct stats *s, const struct flow *f);
  * 与实时连接数同口径——只在快照发布前的重算阶段调用一次，热路径零改动。
  * 阈值由环境变量 APPDFI_PCDN_MIN_PEERS / APPDFI_PCDN_RATIO 控制。 */
 void stats_pcdn_recount(struct stats *s);
+uint32_t stats_pcdn_pool_count(const struct stats *s);
 
 /* 读取设备实时速率（bps）。设备不存在返回 0 */
 /* 读"当前这一秒"的速率（bps）。调用方已有 dev_stat 指针时用它，
