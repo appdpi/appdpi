@@ -1437,6 +1437,12 @@ void stats_pcdn_recount(struct stats *s)
         struct dev_stat *d = dev_find(s, p->ipver, p->dev);
         if (!d)
             continue;
+        /* 只有带流量证据的对端行才计数：live 路径先建行（bytes 全 0）、
+         * 流结算才写字节。未结算的长活流对端会以 0 字节行混进来，若计入
+         * peers 又因 tot==0 走"对端数达标即疑似"的兜底，长活 P2P 设备
+         * 会立即误报（实机 .199/网关行实测复现）。 */
+        if (p->out_bytes == 0 && p->in_bytes == 0)
+            continue;
         d->pcdn_peers++;
         d->pcdn_up_bytes += p->out_bytes;
         d->pcdn_all_bytes += p->out_bytes + p->in_bytes;
@@ -1506,11 +1512,11 @@ void stats_pcdn_recount(struct stats *s)
                 continue;
             uint64_t up = d->pcdn_up_bytes;
             uint64_t tot = d->pcdn_all_bytes;
-            /* 总字节为 0 只剩"对端数达标"这一条证据，按疑似处理；
-             * 正常占比的判定在下一行。 */
-            if (tot && up * 10000u < (uint64_t)ratio_perm * tot)
+            /* tot==0 到不了这里：对端行已按"带流量证据"过滤，peers≥16
+             * 时必然 tot>0。占比不过线就不是疑似。 */
+            if (up * 10000u < (uint64_t)ratio_perm * tot)
                 continue;
-            d->pcdn_up = tot ? (uint16_t)(up * 10000u / tot) : 10000u;
+            d->pcdn_up = (uint16_t)(up * 10000u / tot);
             d->pcdn_like = 1;
         }
     }

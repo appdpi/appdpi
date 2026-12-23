@@ -1167,12 +1167,30 @@ static int is_ip_literal(const char *s)
  * 入口之前单独走一遍，且只在开了 DNS 日志时做，平时不付这份开销。
  *
  * 端口按服务端口判断：响应方向的源端口是 53，包的 dport 是客户端端口。 */
+/* DNS 应答的 IP 学习：把「应答 A/AAAA 记录 → qname 归属应用」登记进
+ * ipmap（通配端口），后续该 IP 上的无载荷直连流据此继承应用。
+ * 从 try_identify 挪到这里：DNS 流常在查询包就被 qname 归因置为
+ * FLOW_IDENTIFIED，随后的应答包因此跳过 DPI 路径，学习在原地永远不跑。 */
+static void dns_learn_ipmap(struct collector *c, const struct payload_info *di,
+                            int64_t ts_ms)
+{
+    if (!c->rf || !di->has_dns || !di->dns_qname[0] ||
+        (!di->has_dns_a && !di->has_dns_aaaa))
+        return;
+    uint16_t did = rules_match_domain_tbl(c->rf, di->dns_qname, RTBL_DNS);
+    if (!did || did == APP_UNKNOWN)
+        return;
+    /* 应答里只有地址、没有端口，记成通配项（端口 0） */
+    if (di->has_dns_a)
+        ipmap_put(ntohl(*(const uint32_t *)di->dns_a), 0, did, (uint64_t)ts_ms);
+    if (di->has_dns_aaaa)
+        ipmap_put6(di->dns_aaaa, 0, did, (uint64_t)ts_ms);
+}
+
 static void dns_sniff_response(struct collector *c, struct flow *f,
                                const struct pkt_info *pi)
 {
     (void)f;
-    if (!c->logx || !logx_on(c->logx, LOGX_DNS))
-        return;
     if ((pi->sport != 53 && pi->sport != 5353 && pi->sport != 5355) ||
         pi->dport == 53 || pi->dport == 5353 || pi->dport == 5355)
         return;
@@ -1183,6 +1201,11 @@ static void dns_sniff_response(struct collector *c, struct flow *f,
     if (classify_parse_udp(53, pi->payload, pi->payload_len, &di) == IDENT_NONE)
         return;
     if (!di.has_dns || !di.dns_qname[0])
+        return;
+    /* IP 学习在日志开关之前：学习是功能不是日志，不能被 LOGX_DNS 连坐
+     * （否则 pcap 回放/未开 DNS 日志的部署里 IP 继承永远不发生）。 */
+    dns_learn_ipmap(c, &di, pi->ts_ms);
+    if (!c->logx || !logx_on(c->logx, LOGX_DNS))
         return;
 
     /* 响应包方向固定是 src=服务器、dst=客户端；理由同查询方向。 */
@@ -1278,18 +1301,7 @@ static void try_identify(struct collector *c, struct flow *f, const struct pkt_i
      *
      * 同 ipmap.c 的说明：这是我们的扩展，不是 逻辑。规则库 里与 IP
      * 相关的是 IP 匹配逻辑 这类静态段表，没有运行期学习的实现。 */
-    if (info.has_dns && (info.has_dns_a || info.has_dns_aaaa) && c->rf &&
-        info.dns_qname[0]) {
-        uint16_t did = rules_match_domain_tbl(c->rf, info.dns_qname, RTBL_DNS);
-        if (did && did != APP_UNKNOWN) {
-            /* 应答里只有地址、没有端口，记成通配项（端口 0） */
-            if (info.has_dns_a)
-                ipmap_put(ntohl(*(const uint32_t *)info.dns_a), 0, did,
-                          (uint64_t)ts_ms);
-            if (info.has_dns_aaaa)
-                ipmap_put6(info.dns_aaaa, 0, did, (uint64_t)ts_ms);
-        }
-    }
+    dns_learn_ipmap(c, &info, ts_ms);
 
     const char *dom = payload_best_domain(&info);
     if (debug_on(&dbg_dpi, "APPDFI_DEBUG_DPI"))
