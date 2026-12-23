@@ -173,6 +173,14 @@ static inline int app_category_is_name(const char *s)
 #define APP_UNKNOWN  0u
 #define APP_UNCLASS  1u
 
+/* 兜底应用（rulepack [apps] 里的系统兜底项，字典与参考面板同 id）：
+ * 细判据全部未中时按传输层形态归入，让面板可见「其它HTTPS」这类兜底
+ * 协议的流量规模——与参考面板同口径，见 collect.c 的兜底归因块。 */
+#define APP_FB_HTTPS     5u   /* https   其它HTTPS        (httpgroup) */
+#define APP_FB_QUIC      63u  /* quic    QUIC             (general)   */
+#define APP_FB_SYNACK    26u  /* synack  SYN_ACK          (other)     */
+#define APP_FB_UNKNOWN80 91u  /* unknown80 未知80端口    (other)     */
+
 /* ---- 规则 ------------------------------------------------------------ */
 enum rule_type {
     RULE_PORT = 0,    /* proto + dport 区间 */
@@ -275,6 +283,7 @@ enum ident_src {
     IDENT_IP,
     IDENT_IPMAP,   /* 目的 IP 关联继承 */
     IDENT_QUIC,    /* QUIC 版本 + 长首部 */
+    IDENT_FALLBACK,/* 兜底归因：未匹配细判据，按传输层形态归入兜底应用 */
 };
 
 const char *ident_src_name(enum ident_src s);

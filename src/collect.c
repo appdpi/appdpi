@@ -1017,6 +1017,7 @@ static void flow_emit_settle(struct collector *c, const struct flow *f,
     case IDENT_HOST:  app_source = "host";  break;
     case IDENT_DNS:   app_source = "dns";   break;
     case IDENT_QUIC:  app_source = "quic";  break;
+    case IDENT_FALLBACK: app_source = "fallback"; break;
     case IDENT_URL:   app_source = "url";   break;
     case IDENT_IPMAP: app_source = "ipmap"; break;
     default: break;
@@ -1106,6 +1107,22 @@ static void settle_cb(struct flow *f, void *arg)
                                        : (const void *)f->key.dst.v4;
     stats_conn_delta(c->st, f->key.ipver, cli, -1);
     stats_live_flow_release(c->st, f);
+    /* 兜底归因（结算端）：密文/QUIC 家族已在 try_identify 归入 https/
+     * quic，这里处理剩余两形态——全程 0 载荷的 TCP（SYN 探测/半开）
+     * 归 synack(26)，80 端口有载荷但判据不中归 unknown80(91)。必须在
+     * flow/peer/dev_app 统计之前改 app，否则兜底应用的字节没人认领。
+     * 未识别原因桶（下方）只统计仍为 unknown 的流，两类归兜底后不再
+     * 重复计数。 */
+    if (f->app_id == APP_UNKNOWN) {
+        uint16_t sdport = f->client_is_src ? f->key.dport : f->key.sport;
+        if (f->key.proto == 6 && f->dpi_bytes == 0) {
+            f->app_id = APP_FB_SYNACK;
+            f->ident = IDENT_FALLBACK;
+        } else if (f->key.proto == 6 && sdport == 80 && f->dpi_bytes > 0) {
+            f->app_id = APP_FB_UNKNOWN80;
+            f->ident = IDENT_FALLBACK;
+        }
+    }
     stats_dev_quality(c->st, f->key.ipver, cli, f->rtt_us, f->clnt_us,
                       f->tcp_mss,
                       (uint32_t)f->retrans[0] + f->retrans[1], f->last_seen);
@@ -1406,6 +1423,24 @@ static void try_identify(struct collector *c, struct flow *f, const struct pkt_i
             fprintf(stderr, "  ident: domain='%s' sni='%s' host='%s' ua='%s' proto=%u dport=%u -> id=%u\n",
                     info.domain, info.sni, info.host, info.ua,
                     (unsigned)f->key.proto, to_server ? pi->dport : pi->sport, id);
+        /* 兜底协议归因：细判据全部未中时，按传输层形态归入字典里的系统
+         * 兜底应用（面板可见「其它HTTPS」这类兜底协议，与参考面板同口径）。
+         * TLS 家族（解析出过 TLS 版本，含 HTTPS 任意端口）→ https(5)；
+         * QUIC 长首部解不出 SNI、或 UDP:443 有载荷未中 → quic(63)。
+         * 归因走正常成功路径：状态置 IDENTIFIED、trackdst 登记、策略补判
+         * 都照常执行——策略对兜底应用同样生效。 */
+        if (id == APP_UNKNOWN && pi->payload_len) {
+            uint16_t cport = to_server ? pi->dport : pi->sport;
+            if (src == IDENT_QUIC ||
+                (f->key.proto == 17 && cport == 443 && f->dpi_bytes > 0)) {
+                id = APP_FB_QUIC;
+                ident_used = IDENT_QUIC;
+            } else if (f->tls_version ||
+                       (f->key.proto == 6 && cport == 443 && f->dpi_bytes > 0)) {
+                id = APP_FB_HTTPS;
+                ident_used = IDENT_FALLBACK;
+            }
+        }
         if (id != APP_UNKNOWN) {
             f->app_id = id;
             f->ident = ident_used;
