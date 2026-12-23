@@ -1070,7 +1070,8 @@ return view.extend({
 
 
 			/* 用原生 details：折叠状态由浏览器维护，不需要自己记。
-			 * 第一层默认展开，再深就折叠，否则打开页面会铺开整棵树。 */
+			 * 顶层分类初始折叠；子分类直接带 open，父节点展开时整棵子树
+			 * 自动全部展开，不用逐层再点一次（应用表也在父层完整渲染）。 */
 			const renderNode = function(cid, depth) {
 				const own = (byCat[cid] || []).slice().sort(function(x, y) {
 					return x.id - y.id;
@@ -1106,7 +1107,9 @@ return view.extend({
 
 				return E('details', {
 					'class': 'appdpi-appcat',
-					
+					/* 子分类默认带 open：父分类一展开，应用与子分类都完整
+					 * 可见。顶层不带，避免打开页面就铺开整棵树。 */
+					'open': depth > 0 ? '' : null,
 					'style': categoryNodeStyle(depth)
 				}, [
 					E('summary', { 'style': CATEGORY_SUMMARY_STYLE }, [

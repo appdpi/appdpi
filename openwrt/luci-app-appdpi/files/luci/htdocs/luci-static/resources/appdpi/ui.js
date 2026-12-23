@@ -1357,7 +1357,7 @@ function fillTable(tbl, rows, placeholder, opts) {
 		return;
 	}
 
-	const slice = all.slice((pg - 1) * ps, pg * ps);
+	const slice = noPager ? all : all.slice((pg - 1) * ps, pg * ps);
 	slice.forEach(function(r) { tbl.appendChild(E('tr', { 'class': 'tr' }, r)); });
 
 	/* 排序重画要拿**原始** rows（未排序的），否则每次重画都在上一次的
