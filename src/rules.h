@@ -346,6 +346,11 @@ int rules_load_file(struct rule_set *rs, const char *path);
 
 /* 加载 appdpi-rulepack v1（见 docs/rulepack.md） */
 int rules_load_rulepack(struct rule_set *rs, const char *path);
+/* rules_load_rulepack_opts 的加载选项：默认 0，[hookers_medium] 段整段忽略。
+ * 置位后才解析该段——medium 判据是低置信候选，按应用的阻断/限速会因误
+ * 归属波及正常流量，所以必须由用户显式开启。 */
+#define RULES_LOAD_MEDIUM_HOOKERS 0x01u
+int rules_load_rulepack_opts(struct rule_set *rs, const char *path, unsigned flags);
 /* 从已打开流加载（便于测试） */
 int rules_load_stream(struct rule_set *rs, FILE *fp, const char *name);
 

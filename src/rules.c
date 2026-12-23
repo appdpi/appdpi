@@ -2861,6 +2861,15 @@ static int id_block_parse_field(struct rule_set *rs, struct idrule *id, int *ope
 
 int rules_load_rulepack(struct rule_set *rs, const char *path)
 {
+    return rules_load_rulepack_opts(rs, path, 0);
+}
+
+int rules_load_rulepack_opts(struct rule_set *rs, const char *path, unsigned flags)
+{
+    int medium_hookers = (flags & RULES_LOAD_MEDIUM_HOOKERS) != 0;
+    /* 被开关忽略的 [hookers_medium] 段：其 [rule …] 块头一行行跳过，
+     * 不按未知段告警，也不分配空 hooker。 */
+    int skip_medium = 0;
     FILE *fp = fopen(path, "r");
     if (!fp) {
         LOGE("无法打开规则包 %s", path);
@@ -2872,7 +2881,10 @@ int rules_load_rulepack(struct rule_set *rs, const char *path)
     uint32_t n_app = 0, n_rule = 0, n_skip = 0;
     uint32_t n_ja3 = 0, n_rfc = 0, n_hook = 0, n_sub = 0, n_pw = 0;
     uint32_t n_ext = 0, n_proto = 0, n_idrule = 0;
-    uint32_t n_hook_before_magic = 0;
+    uint32_t n_magic = 0, n_medium = 0;
+    /* 当前块段的行计数落点：[hookers]/[magic]/[hookers_medium] 各记各的，
+     * 日志与开关才能说清哪段进来了多少条。 */
+    uint32_t *block_count = &n_hook;
     int n_unknown = 0;
     /* 未加载段的名字。分两类：构建期消费的元数据段（[meta] [categories] …）
      * 与真正不认识的段。日志里只说"未知段 7"会让人以为规则包坏了，其实
@@ -2905,19 +2917,24 @@ int rules_load_rulepack(struct rule_set *rs, const char *path)
              * 必须用第 6 字符区分 */
             if (v3_mode && !strncmp(line, "[rule", 5) &&
                 line[5] != 's' && line[5] != ']') {
-                hook_block_flush(rs, v3_h, &n_hook);
-                v3_h = hooker_alloc(rs);
-                if (!v3_h)
-                    break;
-                need_header = 0;   /* 块行不是列名行 */
-                continue;
+                if (skip_medium)
+                    continue;   /* 未开启时整段忽略，块头静默跳过 */
+                if (seg == 5 || seg == 12 || seg == 13) {
+                    hook_block_flush(rs, v3_h, block_count);
+                    v3_h = hooker_alloc(rs);
+                    if (!v3_h)
+                        break;
+                    need_header = 0;   /* 块行不是列名行 */
+                    continue;
+                }
             }
             if (v3_mode && v3_h) {
-                hook_block_flush(rs, v3_h, &n_hook);
+                hook_block_flush(rs, v3_h, block_count);
                 v3_h = NULL;
             }
             if (v3_mode)
                 id_block_flush(rs, &v3_id, &v3_id_open);
+            skip_medium = 0;
             if (v3_mode && !strcmp(line, "[id]")) {
                 /* [identity] 段内的块起始行；上一个块已在上面收尾 */
                 memset(&v3_id, 0, sizeof(v3_id));
@@ -2945,8 +2962,26 @@ int rules_load_rulepack(struct rule_set *rs, const char *path)
                 seg = 4;
             else if (!strcmp(line, "[hookers]")) {
                 seg = 5;
-                if (v3_mode)
+                if (v3_mode) {
                     need_header = 0;   /* v3 块段没有 TSV 列名行 */
+                    block_count = &n_hook;
+                }
+            }
+            else if (!strcmp(line, "[hookers_medium]")) {
+                /* 中置信 hooker：块格式与 [hookers] 完全同构，但默认整段
+                 * 忽略（老行为不变），--medium-hookers 才解析。关闭时按
+                 * 段跳过且不计未知段——这是新引擎认识的段，只是不用。 */
+                if (medium_hookers) {
+                    seg = 13;
+                    need_header = 0;
+                    block_count = &n_medium;
+                } else {
+                    seg = 0;
+                    skip_medium = 1;
+                    block_count = &n_hook;
+                    LOGD("规则包 %s: 忽略 [hookers_medium] 段"
+                         "（未开启 --medium-hookers）", path);
+                }
             }
             else if (!strcmp(line, "[subkeys]"))
                 seg = 6;
@@ -2975,7 +3010,7 @@ int rules_load_rulepack(struct rule_set *rs, const char *path)
                  * 有更具体证据时它们不参与，兜住分派表漏掉的内容魔数。 */
                 seg = 12;
                 need_header = 0;
-                n_hook_before_magic = n_hook;
+                block_count = &n_magic;
             }
 
             else {
@@ -3036,12 +3071,13 @@ int rules_load_rulepack(struct rule_set *rs, const char *path)
         /* [hookers]: 代码判据。列见 docs/rulepack.md：
          * id trigger trigger_value cond_count confidence cond1_off cond1_w
          * cond1_v cond2_off cond2_w cond2_v app_id app_name source setpoint */
-        if ((seg == 5 || seg == 12) && v3_mode) {
-            /* v3：[hookers] / [magic] 段共用块解析（同一套块格式） */
+        if ((seg == 5 || seg == 12 || seg == 13) && v3_mode) {
+            /* v3：[hookers] / [magic] / [hookers_medium] 段共用块解析
+             * （同一套块格式；seg 13 只在开关开启时才会进入） */
             char *q = line;
             while (*q == ' ' || *q == '\t')
                 q++;
-            hook_block_parse_field(rs, &v3_h, q, n_hook + 1, &n_hook);
+            hook_block_parse_field(rs, &v3_h, q, *block_count + 1, block_count);
             continue;
         }
         if (seg == 5) {
@@ -3515,15 +3551,17 @@ int rules_load_rulepack(struct rule_set *rs, const char *path)
         return -1;
     }
     if (v3_mode) {
-        hook_block_flush(rs, v3_h, &n_hook);
+        hook_block_flush(rs, v3_h, block_count);
         id_block_flush(rs, &v3_id, &v3_id_open);
         n_idrule = rs->n_idrules;
         if (!v3_meta_sha)
             LOGW("v3 规则包 [meta] 缺 inputs_sha256 行: %s", path);
-        LOGI("  v3 [hookers] 块段: %u 条", n_hook_before_magic);
-        if (n_hook > n_hook_before_magic)
-            LOGI("  v3 [magic] 块段: %u 条（并入 hooker 匹配链）",
-                 n_hook - n_hook_before_magic);
+        LOGI("  v3 [hookers] 块段: %u 条", n_hook);
+        if (n_magic)
+            LOGI("  v3 [magic] 块段: %u 条（并入 hooker 匹配链）", n_magic);
+        if (n_medium)
+            LOGI("  v3 [hookers_medium] 块段: %u 条（--medium-hookers 已开启）",
+                 n_medium);
         if (n_idrule)
             LOGI("  v3 [identity] 块段: %u 条", n_idrule);
     }
@@ -3546,7 +3584,8 @@ int rules_load_rulepack(struct rule_set *rs, const char *path)
         LOGI("  段统计: [apps] %u  [rules] %u  [ja3] %u  [rfcports] %u  "
              "[hookers] %u  [subkeys] %u(二级键)  [port_watchers] %u  "
              "[exts] %u  [protocols] %u  未加载段 %d%s%s%s",
-             n_app, n_rule, n_ja3, n_rfc, n_hook, n_sub, n_pw, n_ext, n_proto,
+             n_app, n_rule, n_ja3, n_rfc,
+             n_hook + n_magic + n_medium, n_sub, n_pw, n_ext, n_proto,
              n_unknown,
              n_unk_names ? "（" : "", n_unk_names ? unkbuf : "",
              n_unk_names ? "）" : "");

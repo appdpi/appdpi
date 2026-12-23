@@ -165,6 +165,9 @@ static const char *g_logx_iface_name;
  * 所以放在文件靠前的位置（两个使用点：parse_args 与 collect_dev）。 */
 static int g_addr_hold_s = 300;
 static int g_linklocal;
+/* 规则包 [hookers_medium] 段：低置信候选，默认不加载。声明的资源只有
+ * 规则包一个文件，开关只影响识别结果，所以放在命令行全局，不走配置结构。 */
+static int g_medium_hookers;
 /* 在线判定的两道门（秒）：60 秒内有流量才算"在用"，连续 180 秒没流量才
  * 转离线。中间维持上一次的状态——单阈值会把"两包间隔 61 秒"的设备判成
  * 每分钟上下线一次（真机上确实有这样的 PC）。 */
@@ -244,6 +247,9 @@ static void usage(const char *prog)
             "  --live-hold <秒>   判为在线所需的最近流量窗口（默认 60）\n"
             "  --live-grace <秒>  连续多久没有流量才转离线（默认 180）\n"
             "  --linklocal        允许 fe80:: 作为内网地址显示（默认关闭）\n"
+            "  --medium-hookers   加载规则包 [hookers_medium] 段（默认关闭）。\n"
+            "                     低置信判据可能把流量归错应用，进而影响按应用\n"
+            "                     的阻断/限速，请确认后再开启\n"
             "  --leases <文件>    DHCP 租约（默认 /tmp/dhcp.leases 与 /etc/dhcp.leases）\n"
             "  --geoip <xdb>      地理库，给对端 IP 附上位置（可选）\n"
             "  --urlpack <库>     域名库（appdpi.urlpack），规则库判不出应用时\n"
@@ -570,6 +576,8 @@ static int parse_args(int argc, char **argv, struct collector_opts *o,
             g_live_grace_s = atoi(v) > 0 ? atoi(v) : 180;
         else if (!strcmp(a, "--linklocal"))
             g_linklocal = 1;
+        else if (!strcmp(a, "--medium-hookers"))
+            g_medium_hookers = 1;
         else if (!strcmp(a, "--leases"))
             *lease_path = v;
         else if (!strcmp(a, "--persist"))
@@ -10324,8 +10332,11 @@ int main(int argc, char **argv)
     struct rule_set *rs = NULL;
     if (rulepack_path || rules_path) {
         rs = rules_new();
-        int lerr = rulepack_path ? rules_load_rulepack(rs, rulepack_path)
-                                 : rules_load_file(rs, rules_path);
+        int lerr = rulepack_path
+                        ? rules_load_rulepack_opts(
+                              rs, rulepack_path,
+                              g_medium_hookers ? RULES_LOAD_MEDIUM_HOOKERS : 0)
+                        : rules_load_file(rs, rules_path);
         if (!rs || lerr != 0) {
             LOGE("加载规则失败: %s",
                  rulepack_path ? rulepack_path : rules_path);

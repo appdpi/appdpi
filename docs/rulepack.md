@@ -32,6 +32,8 @@
 | `[modules]` | 模块元数据 |
 | `[ja3]` | JA3/JA3S 指纹映射 |
 | `[hookers]` | 基于载荷首字节、偏移与长度条件的钩子规则 |
+| `[hookers_medium]` | 中置信钩子规则（块式语法，与 `[hookers]` 同构；默认不加载） |
+| `[magic]` | 内容魔数判据（块式语法，`[rule M…]` 起块；并入 hooker 匹配链） |
 | `[rfcports]` | 常用协议端口映射 |
 | `[exts]` | URL 文件扩展名到应用的映射 |
 | `[protocols]` | 内置协议识别规则 |
@@ -70,6 +72,17 @@ source 内置规则
 - `trigger proto tcp|udp`：协议门，只在对应协议的载荷上参与。首字节分派库按协议分账，跨协议的字节序列语义完全不同，恢复判据时必须带上来源协议。
 
 `cond` 的 `value` 必须装进 `width` 对应的位宽（width=1 → ≤0xff、width=2 → ≤0xffff），加载时越界即无效。零值条件只在有真触发（首字节/长度）时保留——单独存在时任何含 0 字节的载荷都会命中。
+
+`[apps]` 的 `coverage` 列会标出判据来源：`rules`、`hooker`、`hooker_medium`（中置信，默认不加载）、`magic`（内容魔数）、`detector`、`exts`、`rfcports`、`ja3`、`subkeys`、`engine`。
+
+### hookers_medium 段
+
+`[hookers_medium]` 与 `[hookers]` 的块式语法完全同构，每条判据同样以 `[rule <ID>]` 开始（ID 用 `HM` 前缀区分来源），字段含义与 `[hookers]` 相同。区别只有两点：
+
+- 引擎默认**不解析**该段，老引擎会把它当作不认识的段跳过；只有显式传入 `--medium-hookers`（OpenWrt 上对应 UCI `appdpi.main.medium_hookers=1`，默认 `0`，保存/重载后生效）才加载，并并入同一张 hooker 表。
+- 只有中置信判据的应用在 `[apps]` 的 `coverage` 里标为 `hooker_medium`（默认关闭时不算有效判据）；开启后这类应用也可能被识别。
+
+中置信判据是低置信候选，可能把流量归到错误应用：若配置了按应用的阻断/限速，误归属会波及正常流量，且部分原本计入 PCDN 行为检测的流量会被命名而移出该统计。因此默认关闭，需要更多应用识别时再手动打开。
 
 ### identity 段
 
