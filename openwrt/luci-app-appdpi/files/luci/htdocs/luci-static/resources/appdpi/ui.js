@@ -493,10 +493,12 @@ function trafficAppDetailModal(doc, appId, urlName, opts) {
 		const names = buildAppNames(doc);
 		/* appId 与 urlName 同时给出时取并集：应用行合并了同名域名库
 		 * 条目，弹窗也必须覆盖两边，不能在总表有值、弹窗只剩一半。 */
+		const extraMatch = (typeof opts.filter === 'function') ? opts.filter : null;
 		const match = function(f) {
 			const appHit = appId && (Number(f.app_id) || 0) === Number(appId);
 			const urlHit = urlName && f.url_name === urlName;
-			return appHit || urlHit || (!urlName && !appId && !Number(f.app_id));
+			return (appHit || urlHit || (!urlName && !appId && !Number(f.app_id))) &&
+			       (!extraMatch || extraMatch(f));
 		};
 		const list = rows.filter(match);
 		const title = urlName ? urlName

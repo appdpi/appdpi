@@ -31,6 +31,54 @@ function makeTable(heads, nowrap) {
 	]);
 }
 
+/* 局域网/本机地址：这类对端不是互联网应用，算进「未识别」只会把路由器
+ * 自身服务、同网段设备和组播流量，变成每个设备名下的一串未识别连接。
+ * 用范围判断而不是写死 192.168.x，覆盖 10/172.16-31/169.254 与 IPv6
+ * ULA/link-local/multicast。 */
+function isLocalAddress(ip) {
+	let s = String(ip || '').trim().toLowerCase();
+	if (!s)
+		return true;
+	/* ::ffff:192.168.1.2 这种 IPv4-mapped IPv6 按 IPv4 判断 */
+	if (s.indexOf('::ffff:') === 0)
+		s = s.slice(7);
+	if (s.indexOf(':') < 0) {
+		const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+		if (!m)
+			return false;
+		const a = +m[1], b = +m[2];
+		return a === 0 || a === 10 || a === 127 ||
+			(a === 169 && b === 254) ||
+			(a === 172 && b >= 16 && b <= 31) ||
+			(a === 192 && b === 168) || a >= 224;
+	}
+	return s === '::' || s === '::1' ||
+		/^fe[89ab][0-9a-f]?:/.test(s) || /^fe[c-f][0-9a-f]?:/.test(s) ||
+		/^f[cd][0-9a-f]{0,2}:/.test(s) || /^ff[0-9a-f]{2}:/.test(s);
+}
+
+/* 网络基础服务不算“待识别应用”：DNS、DHCP、NTP、SSDP、mDNS、LLMNR、
+ * NetBIOS 与 ICMP/ICMPv6。它们是传输层背景，没有“应用”可命名；不滤掉
+ * 的话一台设备跑几次 DNS 查询就会显示「未识别(18)」。 */
+function isBackgroundFlow(f) {
+	if (!f)
+		return true;
+	const proto = Number(f.proto) || 0;
+	if (proto !== 6 && proto !== 17)
+		return true;
+	const sport = Number(f.sport) || 0, dport = Number(f.dport) || 0;
+	if (sport === 53 || dport === 53)
+		return true;
+	if (proto === 17) {
+		if (sport === 67 || dport === 67 || sport === 68 || dport === 68)
+			return true;
+		if (sport === 123 || dport === 123)
+			return true;
+	}
+	const bg = [137, 138, 139, 1900, 5353, 5355];
+	return bg.indexOf(sport) >= 0 || bg.indexOf(dport) >= 0;
+}
+
 return view.extend({
 	load: function () {
 		/* 一起把 DHCP 租约读进来：主机名一列靠它才有内容 */
@@ -90,12 +138,18 @@ return view.extend({
 		});
 
 		/* 未识别只存在于实时连接里（traffic_dev_apps 不记 app_id=0 的行），
-		 * 所以它是当前活跃连接下的下限，不是累计精确值。 */
-		let unknown = 0;
+		 * 所以它是当前活跃连接下的下限，不是累计精确值。
+		 *
+		 * 只统计“公网对端 + 可命名应用协议”的连接。DNS 查询到路由器、
+		 * 同网段设备互访、组播发现、ICMP 这些不是待识别应用，它们占了
+		 * 未知连接的大多数；全算进来就会看到「未识别(18)」这种假象。 */
+		const unknownFlows = [];
 		((doc && doc.traffic_live_flows) || []).forEach(function (f) {
-			if (mine(f) && !f.app_id)
-				unknown++;
+			if (mine(f) && !Number(f.app_id) &&
+			    !isBackgroundFlow(f) && !isLocalAddress(f.peer))
+				unknownFlows.push(f);
 		});
+		const unknown = unknownFlows.length;
 
 		const list = Object.keys(seen).map(function (k) { return seen[k]; });
 		if (!list.length && !unknown)
@@ -113,11 +167,36 @@ return view.extend({
 
 		/* 有流但没认出来，与「没有活跃流」是两件事：
 		 * 前者说明识别没覆盖到（比如直接按 IP 访问、没有域名可匹配），
-		 * 后者只是这终端此刻闲着。混成一个「-」会让人以为没有问题。 */
+		 * 后者只是这终端此刻闲着。混成一个「-」会让人以为没有问题。
+		 *
+		 * 这里保留可点的「未识别」：点开只列这台设备的非背景未知流，
+		 * 悬停直接给出对端:端口，方便继续补规则，而不是让用户看着数字猜。 */
+		const unknownLink = function () {
+			const tip = unknownFlows.slice(0, 4).map(function (f) {
+				const proto = Number(f.proto) === 6 ? 'TCP' : Number(f.proto) === 17 ? 'UDP' : String(f.proto || '');
+				const port = Number(f.dport) || Number(f.sport) || 0;
+				return String(f.peer || '-') + (port ? ':' + port : '') + (proto ? ' ' + proto : '');
+			});
+			if (unknownFlows.length > tip.length)
+				tip.push('+' + (unknownFlows.length - tip.length));
+			return E('a', {
+				'href': 'javascript:void(0)',
+				'title': tip.join('\n'),
+				'click': function () {
+					aui.trafficAppDetailModal(doc, 0, undefined, {
+						filter: function (f) {
+							return mine(f) && !isBackgroundFlow(f) &&
+							       !isLocalAddress(f.peer);
+						}
+					});
+				}
+			}, [ _('Unidentified') + '(' + unknown + ')' ]);
+		};
+
 		if (unknown && !parts.length)
-			return _('Unidentified') + '(' + unknown + ')';
+			return unknownLink();
 		if (unknown)
-			parts.push(_('Unidentified') + '(' + unknown + ')');
+			parts.push(unknownLink());
 
 		/* 逗号拼回一行：原来 join 成字符串，现在元素之间要自己插分隔符 */
 		const out = [];
