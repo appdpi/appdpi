@@ -81,11 +81,8 @@ return view.extend({
 			if (!mine(a) || !a.app_id)
 				return;
 			const e = seen[a.app_id] ||
-				(seen[a.app_id] = { id: a.app_id, bytes: 0, n: 0 });
+				(seen[a.app_id] = { id: a.app_id, bytes: 0 });
 			e.bytes += a.bytes || 0;
-			/* traffic_dev_apps 的 flows 是这台设备上该应用的连接条数，
-			 * 累加 v4/v6 两行才是整机的数 */
-			e.n += a.flows || 0;
 		});
 
 		const list = Object.keys(seen).map(function (k) { return seen[k]; });
@@ -99,7 +96,7 @@ return view.extend({
 			return E('a', {
 				'href': 'javascript:void(0)',
 				'click': function () { aui.trafficAppDetailModal(doc, e.id); }
-			}, [ aui.appLabel(names, e.id) + '(' + e.n + ')' ]);
+			}, [ aui.appLabel(names, e.id) ]);
 		});
 
 		/* 逗号拼回一行：原来 join 成字符串，现在元素之间要自己插分隔符 */
