@@ -155,6 +155,11 @@ struct app {
 #define APP_F_BUILTIN   0x1
 #define APP_F_ENCRYPTED 0x2
 #define APP_F_BLOCKABLE 0x4
+/* [apps] 的 ipcache 列：识别出的应用是否允许把「服务端 IP:端口」写进
+ * 关联表（IPCACHE），以及 DNS 应答里的地址是否允许学习（DNSCACHE）。
+ * 旧规则包没有该列时两个位都是 0，关联缓存门控不启用。 */
+#define APP_F_IPCACHE   0x8
+#define APP_F_DNSCACHE  0x10
 
 /* 规则包 v1 的 [apps] 段只有分类 ID，`category` 被写成数字串；面板与日志
  * 要的是可读名称。数字串既不是名称也不是 ID 的合法展示形式，日志里必须

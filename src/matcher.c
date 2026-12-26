@@ -138,6 +138,9 @@ static int m_host(struct dpi_ctx *ctx, struct dpi_matcher *self)
     return id ? hit(ctx, id, IDENT_HOST) : 0;
 }
 
+/* 协议互斥门控（定义见下方，m_payload 在它之前） */
+static int binary_sig_blocked(struct dpi_ctx *ctx);
+
 /* 代码内字面量：pattern 是十六进制，在载荷任意位置 contains。
  * 这类规则原本编译在 规则库 代码里（host 后缀 + URL 前缀的 AND），
  * 规则包格式表达不了组合语义，只导出可安全直译的子集。 */
@@ -145,6 +148,8 @@ static int m_payload(struct dpi_ctx *ctx, struct dpi_matcher *self)
 {
     (void)self;
     if (!ctx->rules || !ctx->payload || ctx->payload_len == 0)
+        return 0;
+    if (binary_sig_blocked(ctx))
         return 0;
     uint16_t id = rules_match_payload(ctx->rules, ctx->proto, ctx->payload,
                                       ctx->payload_len);
@@ -179,19 +184,79 @@ static int m_payload(struct dpi_ctx *ctx, struct dpi_matcher *self)
  *      （53 → 内网）都算 to_server，响应方向的 dport 于是变成客户端临时端口，
  *      classify_parse_l7 认不出 DNS，第 1 条判据失效，判据照旧误命中。
  *      引擎按端口分派，端口 53 的整条会话两个方向都归 DNS 模块，首字节判据
- *      看不到这些载荷——所以按端口对兜这一层与通用语义一致。 */
+ *      看不到这些载荷——所以按端口对兜这一层与通用语义一致。
+ *      DNS-over-TCP（53/5353/5355）同理：端口对判据不再限 UDP。 */
 static int is_dns_port_pair(const struct dpi_ctx *ctx)
+{
+    return ctx->sport == 53 || ctx->dport == 53 || ctx->sport == 5353 ||
+           ctx->dport == 5353 || ctx->sport == 5355 || ctx->dport == 5355;
+}
+
+/* DHCP / DHCPv6 端口对：UDP 67/68/546/547。报文头里大量固定字段
+ * （op、htype、xid 附近、magic cookie 等），偏移比较会按事务 ID 随机命中。 */
+static int is_dhcp_port_pair(const struct dpi_ctx *ctx)
 {
     if (ctx->proto != 17)
         return 0;
-    return ctx->sport == 53 || ctx->dport == 53 || ctx->sport == 5353 ||
-           ctx->dport == 5353 || ctx->sport == 5355 || ctx->dport == 5355;
+    return ctx->sport == 67 || ctx->dport == 67 || ctx->sport == 68 ||
+           ctx->dport == 68 || ctx->sport == 546 || ctx->dport == 546 ||
+           ctx->sport == 547 || ctx->dport == 547;
+}
+
+/* 二进制判据的协议互斥门：hooker（首字节 + 偏移字节比较）与代码内字面量
+ * （任意位置 contains）只该作用于「不知道是什么协议」的载荷。已认出的
+ * 明文协议和加密记录不进二进制判据，中流没见到握手的 TCP 也不进：
+ *   - TLS 记录头（0x14..0x17 / 0x03 / <=0x04）与 HTTP 请求行、HTTP/1.
+ *     响应都是结构已知的协议头，其常量字节与随机字段撞上偏移判据就是误判；
+ *   - 本包或本条流已经解析出 TLS/HTTP/QUIC 时，归属应由 SNI、Host、URL、
+ *     证书、JA3 等专门匹配器决定，二进制通道让路；
+ *   - 没见过 SYN/SYN+ACK 的 TCP 中流没有握手上下文，端口与载荷形态都不可信；
+ *   - DNS 与 DHCP 端口对上的载荷有固定协议语义，按端口让路。
+ * SNI、Host、URL、UA、证书、JA3、IP、port、protocols 等匹配器不受影响。 */
+static int binary_sig_blocked(struct dpi_ctx *ctx)
+{
+    if (!ctx)
+        return 1;
+    ensure_parsed(ctx);
+    if (ctx->proto == 6 && ctx->tcp_nosyn)
+        return 1;
+    if (ctx->info.has_tls || ctx->flow_is_tls || ctx->info.has_http ||
+        ctx->flow_is_http || ctx->info.src == IDENT_QUIC)
+        return 1;
+    if (ctx->proto == 6 && ctx->payload && ctx->payload_len >= 5) {
+        const uint8_t *p = ctx->payload;
+        if (p[0] >= 0x14 && p[0] <= 0x17 && p[1] == 0x03 && p[2] <= 0x04)
+            return 1;
+    }
+    if (ctx->proto == 6 && ctx->payload && ctx->payload_len) {
+        const uint8_t *p = ctx->payload;
+        size_t n = ctx->payload_len;
+        if (n >= 7 && memcmp(p, "HTTP/1.", 7) == 0)
+            return 1;
+        static const char *const http_methods[] = {
+            "GET ", "POST ", "HEAD ", "PUT ",
+            "DELETE ", "OPTIONS ", "CONNECT ", "PATCH ",
+        };
+        for (size_t i = 0; i < sizeof(http_methods) / sizeof(http_methods[0]);
+             i++) {
+            size_t ml = strlen(http_methods[i]);
+            if (n >= ml && memcmp(p, http_methods[i], ml) == 0)
+                return 1;
+        }
+    }
+    if (is_dns_port_pair(ctx))
+        return 1;
+    if (is_dhcp_port_pair(ctx))
+        return 1;
+    return 0;
 }
 
 static int m_hooker(struct dpi_ctx *ctx, struct dpi_matcher *self)
 {
     (void)self;
     if (!ctx->rules || !ctx->payload || ctx->payload_len == 0)
+        return 0;
+    if (binary_sig_blocked(ctx))
         return 0;
     ensure_parsed(ctx);
     if (ctx->info.has_dns || is_dns_port_pair(ctx))

@@ -1197,6 +1197,12 @@ static void dns_learn_ipmap(struct collector *c, const struct payload_info *di,
     uint16_t did = rules_match_domain_tbl(c->rf, di->dns_qname, RTBL_DNS);
     if (!did || did == APP_UNKNOWN)
         return;
+    /* ipcache 列存在时按应用的门控决定能不能学：只有标注了 dns（DNS
+     * 应答地址可学习）或 node（识别出的应用可写关联表）的应用才允许。
+     * 没有该列的旧规则包不启用门控。 */
+    if (c->rf->has_ipcache_col &&
+        !(rules_app_cache_flags(c->rf, did) & (APP_F_DNSCACHE | APP_F_IPCACHE)))
+        return;
     /* 应答里只有地址、没有端口，记成通配项（端口 0） */
     if (di->has_dns_a)
         ipmap_put(ntohl(*(const uint32_t *)di->dns_a), 0, did, (uint64_t)ts_ms);
@@ -1257,11 +1263,11 @@ static void try_identify(struct collector *c, struct flow *f, const struct pkt_i
         return;
 
     /* 每方向扫描次数上限（ 匹配扫描 入口就做这件事：
-     * 连接结构 bit2-5 是每方向计数，TCP 到 7、UDP 到 15 以后不再进匹配）。
+     * 连接结构 bit2-5 是每方向计数，TCP 到 7、UDP 到 8 以后不再进匹配）。
      * 与上面的字节上限是两套口径：字节上限防大包重复解析，包数上限防
      * 小包长流——一条每秒几十个小包的流，靠字节上限永远触发不了。 */
     unsigned dir = to_server ? 0u : 1u;
-    unsigned limit = (f->key.proto == 6) ? 7u : (f->key.proto == 17) ? 15u : 0u;
+    unsigned limit = (f->key.proto == 6) ? 7u : (f->key.proto == 17) ? 8u : 0u;
     if (limit && f->scan_n[dir] >= limit)
         return;
     f->scan_n[dir]++;
@@ -1285,7 +1291,7 @@ static void try_identify(struct collector *c, struct flow *f, const struct pkt_i
      * 只在请求方向做——响应侧的首字节对识别没有额外价值。
      *
      * 这不是 机制：规则包不记录跨包重组状态，它靠
-     * 匹配扫描 的多次扫描来覆盖跨段（每方向扫描计数上限 TCP 7 次、UDP 15 次），
+     * 匹配扫描 的多次扫描来覆盖跨段（每方向扫描计数上限 TCP 7 次、UDP 8 次），
      * 每次仍只看单包。我们做重组是为了把跨段的首包一次解析干净，属于增强实现。 */
     if (pi->proto == 6 && to_server && (src == IDENT_NONE || info.partial) &&
         f->dpi_bytes < 2 * APPDFI_MAX_PAYLOAD) {
@@ -1312,6 +1318,9 @@ static void try_identify(struct collector *c, struct flow *f, const struct pkt_i
     f->dpi_bytes += pi->payload_len;
     if (info.has_tls && info.tls_version)
         f->tls_version = info.tls_version;
+    /* 本流任一方向解析出过 HTTP 明文，整条流都要做协议互斥。 */
+    if (info.has_http)
+        f->is_http = 1;
 
     /* DNS 响应把域名到 IP 的对应关系提前登记：解析先于连接发生，后续该 IP 上的
      * 无 SNI 流量可以据此继承应用，不必再靠载荷特征。
@@ -1345,11 +1354,17 @@ static void try_identify(struct collector *c, struct flow *f, const struct pkt_i
             dctx.payload = data;
             dctx.payload_len = data_len;
             dctx.to_server = to_server;
-            /* 本方向序号（含当前包）： sess 计数 nibble 就是它 */
-            dctx.pkt_index = (uint32_t)(to_server ? f->pkts_c2s : f->pkts_s2c) + 1;
+            /* 本方向第几个有载荷的包（scan_n 已在上面自增）：与 匹配扫描
+             * 的连接结构计数同口径，不含 SYN/纯 ACK。 */
+            dctx.pkt_index = (uint32_t)f->scan_n[dir];
             dctx.rules = c->rf;
             dctx.flow_has_domain = f->domain[0] ? 1 : 0;
             dctx.flow_ja3_known = f->ja3_known;
+            /* 协议互斥门控的输入：没见过 SYN 的中流 TCP、流上已经认出的
+             * TLS/HTTP 都不得再进二进制判据（见 matcher.c binary_sig_blocked）。 */
+            dctx.tcp_nosyn = (f->key.proto == 6 && !f->tcp_saw_syn) ? 1 : 0;
+            dctx.flow_is_tls = f->tls_version != 0 ? 1 : 0;
+            dctx.flow_is_http = f->is_http;
             /* 同一个 5-tuple 里换域名：DNS 客户端复用源端口接连问多个名字
              * （设备实测一条查询流的 dur_ms 到 8 s），HTTP keep-alive 也会在
              * 同一条连接上换 Host。流的域名只认第一个——后来的名字若能决定
@@ -1366,6 +1381,9 @@ static void try_identify(struct collector *c, struct flow *f, const struct pkt_i
              * 两遍 L7 解析，其中一遍的结果直接丢掉。info 与 payload 始终
              * 同源（重组成功时三个字段是整组一起换的），所以直接搬过来
              * 不会错位。 */
+            /* ensure_parsed 会把 L7 解析来源记在 info.src；这里已经解析过，
+             * 补上同一个值，binary_sig_blocked 的 QUIC 判据才看得到。 */
+            info.src = src;
             dctx.info = info;
             dctx.parsed = 1;
             /* 统一成客户端视角：sport=客户端端口 dport=服务端端口 */
@@ -1455,8 +1473,19 @@ static void try_identify(struct collector *c, struct flow *f, const struct pkt_i
              * 器。DNS 服务器是所有域名共用的基础设施，把「114.114.114.114:53
              * → 百度」写进关联表，之后所有自己没识别出来的查询流都会继承百度，
              * 面板上就变成「域名是 github、应用是百度」。DNS 查询流本来就靠
-             * qname 识别，不需要继承。 */
-            if (pi->ipver == 4 && src != IDENT_PORT && src != IDENT_DNS)
+             * qname 识别，不需要继承。
+             *
+             * 其余门控：兜底应用/兜底识别不写（它们不是具体服务的可靠证据），
+             * 规则包 ipcache 列存在时还要求该应用带 APP_F_IPCACHE。 */
+            int cache_ok = pi->ipver == 4 && src != IDENT_PORT &&
+                           src != IDENT_DNS && ident_used != IDENT_FALLBACK;
+            if (id == APP_FB_HTTPS || id == APP_FB_QUIC || id == APP_FB_SYNACK ||
+                id == APP_FB_UNKNOWN80)
+                cache_ok = 0;
+            if (c->rf && c->rf->has_ipcache_col &&
+                !(rules_app_cache_flags(c->rf, id) & APP_F_IPCACHE))
+                cache_ok = 0;
+            if (cache_ok)
                 ipmap_put(ntohl(*(const uint32_t *)(to_server ? pi->dst.v4 : pi->src.v4)),
                           to_server ? pi->dport : pi->sport,
                           id, (uint64_t)ts_ms);
@@ -1524,6 +1553,11 @@ void collector_feed(struct collector *c, const uint8_t *buf, uint32_t caplen,
     struct flow *f = flow_get_or_create(c->flows, &key, ts_ms, &created);
     if (!f)
         return;
+
+    /* 记录本流是否见过 TCP SYN/SYN+ACK（两个方向都算）。中流接入的流
+     * 永远见不到 SYN，binary_sig_blocked 据此不参与二进制判据。 */
+    if (key.proto == 6 && (pi.tcp_flags & 0x02))
+        f->tcp_saw_syn = 1;
 
     size_t alen = key.ipver == 4 ? 4 : 16;
     if (created) {
@@ -1608,7 +1642,8 @@ void collector_feed(struct collector *c, const uint8_t *buf, uint32_t caplen,
      * 应用是百度」，源头是同地址上一条 www.baidu.com 的流。f->domain 只由
      * 本条流自己的载荷解析得到（payload_best_domain，长度与 IP 字面量都过滤过），
      * 有值就不该借别人的归属。 */
-    if (f->state != FLOW_IDENTIFIED && !f->domain[0]) {
+    if (f->state != FLOW_IDENTIFIED && !f->domain[0] &&
+        (key.proto == 6 || key.proto == 17)) {
         uint16_t inherited = 0;
         if (pi.ipver == 4) {
             const void *srv = to_server ? (const void *)pi.dst.v4

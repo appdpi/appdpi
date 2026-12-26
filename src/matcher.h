@@ -57,6 +57,15 @@ struct dpi_ctx {
     /* 该流的客户端 JA3 命中 ja3_sig —— 已知的代理/VPN 客户端指纹。 */
     uint8_t  flow_ja3_known;
 
+    /* 协议互斥门控（见 matcher.c 的 binary_sig_blocked）：
+     *   tcp_nosyn   1 = 这是一条没见过 SYN/SYN+ACK 的 TCP 中流；
+     *   flow_is_tls 1 = 这条流已经解析出过 TLS 版本；
+     *   flow_is_http 1 = 这条流已经解析出过 HTTP 明文。
+     * 三者默认 0，所以 memset 0 构造的旧调用点行为不变。 */
+    uint8_t  tcp_nosyn;
+    uint8_t  flow_is_tls;
+    uint8_t  flow_is_http;
+
     /* 内部：延迟解析缓存 */
     struct payload_info info;
     int      parsed;

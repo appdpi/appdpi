@@ -336,6 +336,13 @@ struct rule_set {
     uint8_t           idrules_has_body;
 
     int n_errors;
+
+    /* [apps] 段的 ipcache 列（可选）。has_ipcache_col=0 表示这是没有该列
+     * 的旧规则包，关联缓存门控不启用；=1 时 app_cache[应用号] 存放该行
+     * 解析出的 APP_F_IPCACHE / APP_F_DNSCACHE 位，供 collect.c 决定能否
+     * 把学习结果写进 IP 关联表。rules_new 用 calloc 分配，数组初始全 0。 */
+    uint8_t has_ipcache_col;
+    uint8_t app_cache[65536];
 };
 
 struct rule_set *rules_new(void);
@@ -449,6 +456,10 @@ uint16_t rules_match_hooker(const struct rule_set *rs, const uint8_t *p,
  * （里挂在 ipe_port_add_*watcher 上的处理器）。 */
 uint16_t rules_match_hooker_port(const struct rule_set *rs, const uint8_t *p,
                                  size_t len, uint16_t sport, uint16_t dport);
+/* [apps] 的 ipcache 列：返回该应用的 APP_F_IPCACHE / APP_F_DNSCACHE 位。
+ * 没有该列的规则包（或未知应用号）返回 0。 */
+uint8_t rules_app_cache_flags(const struct rule_set *rs, uint16_t app_id);
+
 /* 再带上「本方向报文序号」「报文方向」与「协议」：pkt_index 为 0 表示未知，
  * 序号条件不参与；to_server 为 -1 表示方向未知，dir 条件不参与；
  * proto 为 0 表示协议未知，proto 条件不参与（协议门只在明确时收紧）。 */

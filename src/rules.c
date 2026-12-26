@@ -2859,6 +2859,42 @@ static void id_block_flush(struct rule_set *rs, struct idrule *id, int *open);
 static int id_block_parse_field(struct rule_set *rs, struct idrule *id, int *open,
                                 char *p, int lineno);
 
+/* [apps] 的 ipcache 列取值：逗号分隔的 node / dns / -（或空）。
+ * node -> APP_F_IPCACHE（识别出的应用可写关联表），
+ * dns  -> APP_F_DNSCACHE（DNS 应答地址可学习）。未知记号忽略。 */
+static uint8_t parse_app_cache_flags(const char *s)
+{
+    uint8_t flags = 0;
+    if (!s || !s[0] || !strcmp(s, "-"))
+        return 0;
+    const char *q = s;
+    for (;;) {
+        const char *e = strchr(q, ',');
+        size_t n = e ? (size_t)(e - q) : strlen(q);
+        while (n && (*q == ' ' || *q == '\t')) {
+            q++;
+            n--;
+        }
+        while (n && (q[n - 1] == ' ' || q[n - 1] == '\t'))
+            n--;
+        if (n == 4 && !strncmp(q, "node", 4))
+            flags |= APP_F_IPCACHE;
+        else if (n == 3 && !strncmp(q, "dns", 3))
+            flags |= APP_F_DNSCACHE;
+        if (!e)
+            break;
+        q = e + 1;
+    }
+    return flags;
+}
+
+uint8_t rules_app_cache_flags(const struct rule_set *rs, uint16_t app_id)
+{
+    if (!rs)
+        return 0;
+    return rs->app_cache[app_id];
+}
+
 int rules_load_rulepack(struct rule_set *rs, const char *path)
 {
     return rules_load_rulepack_opts(rs, path, 0);
@@ -2878,6 +2914,8 @@ int rules_load_rulepack_opts(struct rule_set *rs, const char *path, unsigned fla
     char line[8192];
     int seg = 0;          /* 1=[apps] 2=[rules] 3=[ja3] 4=[rfcports] 5=[hookers] 6=[subkeys] */
     int need_header = 0;
+    /* [apps] 列名行里 ipcache 的列号；-1 表示没有该列（旧包兼容） */
+    int app_ipcache_col = -1;
     uint32_t n_app = 0, n_rule = 0, n_skip = 0;
     uint32_t n_ja3 = 0, n_rfc = 0, n_hook = 0, n_sub = 0, n_pw = 0;
     uint32_t n_ext = 0, n_proto = 0, n_idrule = 0;
@@ -3056,6 +3094,19 @@ int rules_load_rulepack_opts(struct rule_set *rs, const char *path, unsigned fla
             continue;
         if (need_header) {
             need_header = 0;
+            if (seg == 1) {
+                /* [apps] 的列名行不能直接跳过：可选列 ipcache 的位置只
+                 * 在这里能拿到。没有该列的旧包解析完仍按原样处理数据行。 */
+                char *hf[64];
+                int nhf = split_tabs(line, hf, 64);
+                for (int ci = 0; ci < nhf; ci++) {
+                    if (!strcmp(hf[ci], "ipcache")) {
+                        rs->has_ipcache_col = 1;
+                        app_ipcache_col = ci;
+                        break;
+                    }
+                }
+            }
             continue;
         }
 
@@ -3422,10 +3473,22 @@ int rules_load_rulepack_opts(struct rule_set *rs, const char *path, unsigned fla
             uint32_t id = (uint32_t)strtoul(f[0], NULL, 10);
             if (id == 0 && strcmp(f[0], "0") != 0)
                 continue;
-            if (app_register_explicit(&rs->db, id, f[2], f[3],
-                                      nf > 6 ? f[6] : NULL,
-                                      (uint32_t)strtoul(f[1], NULL, 10)))
+            struct app *a = app_register_explicit(&rs->db, id, f[2], f[3],
+                                                  nf > 6 ? f[6] : NULL,
+                                                  (uint32_t)strtoul(f[1], NULL,
+                                                                    10));
+            if (a)
                 n_app++;
+            /* ipcache 列：值解析成关联缓存位，写进按应用号索引的位表，
+             * 同时并进应用自身的 flags（面板/扩展读取用）。 */
+            if (rs->has_ipcache_col && id < 65536) {
+                uint8_t cf = 0;
+                if (app_ipcache_col >= 0 && nf > app_ipcache_col)
+                    cf = parse_app_cache_flags(f[app_ipcache_col]);
+                rs->app_cache[id] = cf;
+                if (a)
+                    a->flags |= cf;
+            }
         } else {
             /* rule_id type match pattern app_id app_name segment src_index
              * stride strptr status note raw_hex */
