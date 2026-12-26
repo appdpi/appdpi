@@ -78,6 +78,12 @@ struct flow {
     uint8_t  tcp_saw_syn;
     /* 本流任一方向解析出过 HTTP 明文；供二进制判据做协议互斥。 */
     uint8_t  is_http;
+    /* PCDN 判据的每流突发状态：控制包把 armed 置 1 后，统计窗口内数据
+     * 报文的长度分布（见 matcher.c 的 match_pcdn_proto）。随槽位清零
+     * 自动初始化。 */
+    uint8_t  pcdn_armed;    /* 1 = 见到控制包，正在统计窗口 */
+    uint8_t  pcdn_cnt;      /* 窗口内已统计的报文数 */
+    uint8_t  pcdn_hits;     /* 窗口内长度落在目标区间的报文数 */
     /* 策略判定的进度：0 未判，1 判过但放行（识别出来后还要补判一次），
      * 2 已经拦下（不必再判）。见 main.c 的 on_new_flow 注释 */
     uint8_t  pol_done;

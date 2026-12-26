@@ -1365,6 +1365,10 @@ static void try_identify(struct collector *c, struct flow *f, const struct pkt_i
             dctx.tcp_nosyn = (f->key.proto == 6 && !f->tcp_saw_syn) ? 1 : 0;
             dctx.flow_is_tls = f->tls_version != 0 ? 1 : 0;
             dctx.flow_is_http = f->is_http;
+            /* PCDN 长度分布状态机直接读写每流字段，不另设初值。 */
+            dctx.pcdn_armed = &f->pcdn_armed;
+            dctx.pcdn_cnt = &f->pcdn_cnt;
+            dctx.pcdn_hits = &f->pcdn_hits;
             /* 同一个 5-tuple 里换域名：DNS 客户端复用源端口接连问多个名字
              * （设备实测一条查询流的 dur_ms 到 8 s），HTTP keep-alive 也会在
              * 同一条连接上换 Host。流的域名只认第一个——后来的名字若能决定
@@ -1477,18 +1481,27 @@ static void try_identify(struct collector *c, struct flow *f, const struct pkt_i
              *
              * 其余门控：兜底应用/兜底识别不写（它们不是具体服务的可靠证据），
              * 规则包 ipcache 列存在时还要求该应用带 APP_F_IPCACHE。 */
-            int cache_ok = pi->ipver == 4 && src != IDENT_PORT &&
-                           src != IDENT_DNS && ident_used != IDENT_FALLBACK;
+            int cache_ok = (pi->ipver == 4 || pi->ipver == 6) &&
+                           src != IDENT_PORT && src != IDENT_DNS &&
+                           ident_used != IDENT_FALLBACK;
             if (id == APP_FB_HTTPS || id == APP_FB_QUIC || id == APP_FB_SYNACK ||
                 id == APP_FB_UNKNOWN80)
                 cache_ok = 0;
             if (c->rf && c->rf->has_ipcache_col &&
                 !(rules_app_cache_flags(c->rf, id) & APP_F_IPCACHE))
                 cache_ok = 0;
-            if (cache_ok)
-                ipmap_put(ntohl(*(const uint32_t *)(to_server ? pi->dst.v4 : pi->src.v4)),
-                          to_server ? pi->dport : pi->sport,
-                          id, (uint64_t)ts_ms);
+            if (cache_ok) {
+                if (pi->ipver == 4) {
+                    ipmap_put(ntohl(*(const uint32_t *)(to_server ? pi->dst.v4
+                                                                  : pi->src.v4)),
+                              to_server ? pi->dport : pi->sport,
+                              id, (uint64_t)ts_ms);
+                } else if (pi->ipver == 6) {
+                    ipmap_put6(to_server ? pi->dst.v6 : pi->src.v6,
+                               to_server ? pi->dport : pi->sport,
+                               id, (uint64_t)ts_ms);
+                }
+            }
             /* 应用识别出来了：首包判定时 app_id 还是 APP_UNKNOWN，
              * 带 --app 条件的规则那一刻根本没机会命中。这里补判一次，
              * 否则「按应用阻断」永远是空配置。pol_done==2 说明首包

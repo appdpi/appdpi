@@ -66,6 +66,12 @@ struct dpi_ctx {
     uint8_t  flow_is_tls;
     uint8_t  flow_is_http;
 
+    /* PCDN 长度分布状态机的每流状态指针。NULL 表示调用点未接入，此时
+     * 只做单包形态判据；memset 0 构造的旧调用点保持 NULL 安全。 */
+    uint8_t *pcdn_armed;
+    uint8_t *pcdn_cnt;
+    uint8_t *pcdn_hits;
+
     /* 内部：延迟解析缓存 */
     struct payload_info info;
     int      parsed;

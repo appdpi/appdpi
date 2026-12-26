@@ -1312,20 +1312,20 @@ app_id	cat_id	name	name_zh	group_id	group_name	group_name_zh	rule_count	coverage
 2278	7	xiuxianjiazu	修仙家族模拟器	1031	game	网络游戏	0	none	-
 2279	7	weilanxinqiu	永远的蔚蓝星球	1031	game	网络游戏	0	none	-
 2280	11	dianxingjuchang	点星剧场	1035	httpgroup	HTTP协议	1	rules	-
-2281	2	pcdn_douyin	PCDN抖音云	1026	p2p	P2P下载	1	rules	dns
-2282	2	pcdn_wangxinyun	PCDN网心云	1026	p2p	P2P下载	0	none	-
-2283	2	pcdn_tongdayun	PCDN通达云	1026	p2p	P2P下载	1	rules	-
-2284	2	pcdn_yinhebox	PCDN银河互联网	1026	p2p	P2P下载	0	none	-
-2285	2	pcdn_jdwuxianbao	PCDN京东无线宝	1026	p2p	P2P下载	0	none	-
+2281	2	pcdn_douyin	PCDN抖音云	1026	p2p	P2P下载	1	rules	node,dns
+2282	2	pcdn_wangxinyun	PCDN网心云	1026	p2p	P2P下载	0	none	node
+2283	2	pcdn_tongdayun	PCDN通达云	1026	p2p	P2P下载	1	rules	node
+2284	2	pcdn_yinhebox	PCDN银河互联网	1026	p2p	P2P下载	0	none	node
+2285	2	pcdn_jdwuxianbao	PCDN京东无线宝	1026	p2p	P2P下载	0	none	node
 2286	11	nowtvviu	NowTV/Viu	1035	httpgroup	HTTP协议	5	rules	-
-2287	2	pcdn_jiedianzhijia	PCDN节点之家	1026	p2p	P2P下载	0	none	-
-2288	2	pcdn_jinchaoyun	PCDN金巢云	1026	p2p	P2P下载	0	none	-
-2289	2	pcdn_jingxiangyun	PCDN鲸享云	1026	p2p	P2P下载	0	none	-
-2290	2	pcdn_tiantang	PCDN甜糖	1026	p2p	P2P下载	0	none	-
-2291	2	pcdn_bilibili	PCDNbilibili	1026	p2p	P2P下载	1	rules	-
-2292	2	pcdn_aisiyunlian	PCDN爱思云联蜜云	1026	p2p	P2P下载	0	none	-
-2293	2	pcdn_yidianyun	PCDN亿点云	1026	p2p	P2P下载	1	rules	-
-2294	2	pcdn_qihang	PCDN启航	1026	p2p	P2P下载	0	none	-
+2287	2	pcdn_jiedianzhijia	PCDN节点之家	1026	p2p	P2P下载	0	none	node
+2288	2	pcdn_jinchaoyun	PCDN金巢云	1026	p2p	P2P下载	0	none	node
+2289	2	pcdn_jingxiangyun	PCDN鲸享云	1026	p2p	P2P下载	0	none	node
+2290	2	pcdn_tiantang	PCDN甜糖	1026	p2p	P2P下载	0	none	node
+2291	2	pcdn_bilibili	PCDNbilibili	1026	p2p	P2P下载	1	rules	node
+2292	2	pcdn_aisiyunlian	PCDN爱思云联蜜云	1026	p2p	P2P下载	0	none	node
+2293	2	pcdn_yidianyun	PCDN亿点云	1026	p2p	P2P下载	1	rules	node
+2294	2	pcdn_qihang	PCDN启航	1026	p2p	P2P下载	0	none	node
 2295	1	pioneer	Pioneer	1025	general	常用协议	1	rules	-
 2296	7	jiexianji	解限机	1031	game	网络游戏	0	none	-
 2297	7	sanguozhanzheng	三国战争	1031	game	网络游戏	0	none	-
@@ -1333,7 +1333,7 @@ app_id	cat_id	name	name_zh	group_id	group_name	group_name_zh	rule_count	coverage
 2299	5	mcmedia	组播多媒体	1029	stream	流媒体	0	none	-
 2300	9	clickhouse	Clickhouse	1033	business	商业系统	1	rules	-
 2301	7	yonghenglunhui	永恒轮回	1031	game	网络游戏	0	none	-
-2302	2	pcdn_moguyun	PCDN蘑菇云	1026	p2p	P2P下载	0	none	-
+2302	2	pcdn_moguyun	PCDN蘑菇云	1026	p2p	P2P下载	0	none	node
 2303	9	thrift	Thrift	1033	business	商业系统	0	none	-
 2304	7	xinghenggongming	星痕共鸣	1031	game	网络游戏	0	none	-
 2305	4	qqzone	QQ空间	1028	social	社交	5	rules,subkeys	-
@@ -1409,7 +1409,7 @@ app_id	cat_id	name	name_zh	group_id	group_name	group_name_zh	rule_count	coverage
 2375	1	viewturbo	ViewTurbo	1025	general	常用协议	0	none	-
 2376	1	360yuancheng	360安全云远程	1025	general	常用协议	0	none	-
 2377	7	erchongluoxuan	二重螺旋	1031	game	网络游戏	0	none	-
-2378	2	pcdn_other	其它PCDN	1026	p2p	P2P下载	0	none	-
+2378	2	pcdn_other	其它PCDN	1026	p2p	P2P下载	0	none	node
 2379	4	lingguang	灵光	1028	social	社交	1	rules	-
 2380	7	huangyuanshug	荒原曙光	1031	game	网络游戏	0	none	-
 2381	7	08duizhan	80对战平台	1031	game	网络游戏	2	rules	-
@@ -5460,7 +5460,7 @@ R03671	domain	suffix	.volcsirius.com	613	douyin	snikey_data	3671	40		active			�
 R03672	domain	suffix	.bytetos.com	613	douyin	snikey_data	3672	40		active			抖音
 R03673	domain	suffix	.hypercachenet.com	613	douyin	snikey_data	3673	40		active			抖音
 R03674	domain	suffix	.volcsiriusbd.com	613	douyin	snikey_data	3674	40		active			抖音
-R03675	domain	suffix	cdn-tos.byteeffecttos.com	613	douyin	snikey_data	3675	40		active			抖音
+R03675	domain	suffix	.byteeffecttos.com	613	douyin	snikey_data	3675	40		active			抖音
 R03676	domain	suffix	.douyincdn.com	613	douyin	snikey_data	3676	40		active			抖音
 R03677	domain	suffix	-cdn-tos.bytescm.com	613	douyin	snikey_data	3677	40		active			抖音
 R03678	domain	suffix	.douyinliving.com	613	douyin	snikey_data	3678	40		active			抖音

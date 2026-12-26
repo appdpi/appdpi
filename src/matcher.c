@@ -251,6 +251,239 @@ static int binary_sig_blocked(struct dpi_ctx *ctx)
     return 0;
 }
 
+/* PCDN 结构化二进制判据用的应用号。 */
+#define APP_PCDN_DOUYIN        2281u
+#define APP_PCDN_WANGXINYUN    2282u
+#define APP_PCDN_TONGDAYUN     2283u
+#define APP_PCDN_YINHEBOX      2284u
+#define APP_PCDN_JDWUXIANBAO   2285u
+#define APP_PCDN_JIEDIANZHIJIA 2287u
+#define APP_PCDN_JINCHAOYUN    2288u
+#define APP_PCDN_JINGXIANGYUN  2289u
+#define APP_PCDN_TIANTANG      2290u
+#define APP_PCDN_BILIBILI      2291u
+#define APP_PCDN_AISIYUNLIAN   2292u
+#define APP_PCDN_QIHANG        2294u
+#define APP_PCDN_MOGUYUN       2302u
+#define APP_PCDN_JINNIUYUN     2353u
+#define APP_PCDN_OTHER         2378u
+
+/* 在载荷 [base, base + win) 窗口内查找 nlen 字节的 needle。
+ * needle 必须完整落在窗口与载荷长度内，越界一律视为未命中。 */
+static const uint8_t *pcdn_find_in_window(const uint8_t *p, uint32_t len,
+                                          uint32_t base, uint32_t win,
+                                          const char *needle, uint32_t nlen)
+{
+    if (base >= len || win < nlen)
+        return NULL;
+    uint32_t end = (win > len - base) ? len : base + win;
+    if (end - base < nlen)
+        return NULL;
+    for (uint32_t i = base; i <= end - nlen; i++)
+        if (memcmp(p + i, needle, nlen) == 0)
+            return p + i;
+    return NULL;
+}
+
+/* PCDN 结构化二进制判据。
+ *
+ * 2281（抖音云）：UDP 首包四种长度字段与载荷长度自洽的头形态；
+ *   TCP 第二包固定 19 字节，尾部字节与头部偏移互相印证。
+ * 2282（网心云）：UDP 30 字节报文的字段规律（两条互相独立的分支）；
+ *   UDP 多包长度分布状态机：15..21 字节控制包开启窗口，统计后续 5 个
+ *   数据报文里 1316/1317 字节的数量，至少 3 个即判定。
+ * 2283（通达云）：TCP 首包两种固定头形态。
+ * 2285（京东无线宝）/ 2291（bilibili）：UDP 首包 22 字节头自洽，
+ *   中段 PBOX: 与 :jd: 同现归 2285，否则归 2291。
+ * 2287（节点之家）/ 2288（金巢云）/ 2289（鲸享云）/ 2294（启航）：
+ *   TCP 首包固定前缀，2288 另要求服务端口 32998。
+ * 2292（爱思云联蜜云）：UDP 首包 8 字节固定前缀；TCP 回包 18 字节前缀。
+ * 2302（蘑菇云）：TCP 首包 55 aa 头内嵌自洽长度，或 MONI{" 前缀。
+ * 2353（金牛云）：25826/25600 端口上的固定报文头。
+ * 2378（其它 PCDN）：UDP 首包 31 字节固定前缀。
+ *
+ * 只在 m_hooker 已通过 binary_sig_blocked 与 DNS 检查、且既有 hooker
+ * 规则未命中时调用，所以 TLS/HTTP/QUIC/DNS/DHCP/中流 TCP 不会走到这里。
+ * ctx->rules 或载荷缺失时直接返回 0，对旧规则包零干扰。 */
+static uint16_t match_pcdn_proto(struct dpi_ctx *ctx)
+{
+    if (!ctx->rules || !ctx->payload || ctx->payload_len == 0)
+        return 0;
+    const uint8_t *p = ctx->payload;
+    uint32_t len = ctx->payload_len;
+
+    if (ctx->proto == 17) {
+        if (ctx->pkt_index == 1) {
+            /* 2285 / 2291：22 字节头 + 载荷长度自洽，p[20]/p[21] 固定。
+             * PBOX: 后 18 字节窗口内再出现 :jd: 的归 2285，其余归 2291。 */
+            if (p[0] == 0x00 && len >= 22 &&
+                len == (uint32_t)p[1] + 20u &&
+                p[20] == 0xe0 && p[21] == 0x01) {
+                if (len >= 141 && len <= 199) {
+                    const uint8_t *q = pcdn_find_in_window(
+                        p, len, 75, 10, "PBOX:", 5);
+                    if (q) {
+                        uint32_t qoff = (uint32_t)(q - p);
+                        if (pcdn_find_in_window(p, len, qoff + 18u, 8,
+                                                ":jd:", 4))
+                            return APP_PCDN_JDWUXIANBAO;
+                    }
+                }
+                return APP_PCDN_BILIBILI;
+            }
+
+            /* 2292：UDP 首包固定 8 字节前缀。 */
+            if (len >= 8 &&
+                memcmp(p, "\x05\x0a\x0a\x05\x09\x03\x03\x09", 8) == 0)
+                return APP_PCDN_AISIYUNLIAN;
+
+            /* 2378：31 字节首包固定前缀。 */
+            if (len == 31 &&
+                memcmp(p, "\x4e\x09\x87\xa0\x87\xa0\x38\xbc", 8) == 0)
+                return APP_PCDN_OTHER;
+
+            /* 2281：首包头长自洽的四种形态。 */
+            if (p[0] == 0x13 && len >= 33 &&
+                (p[1] == 0x01 || p[1] == 0x02) &&
+                (((uint32_t)p[2] << 8) | p[3]) == len)
+                return APP_PCDN_DOUYIN;
+            if (p[0] == 0x12 && len >= 4 &&
+                (p[1] >= 0x01 && p[1] <= 0x03) &&
+                (((uint32_t)p[2] << 8) | p[3]) == len)
+                return APP_PCDN_DOUYIN;
+            if (p[0] == 0x00 && len >= 20 &&
+                len == (((uint32_t)p[2] << 8) | p[3]) + 20u &&
+                p[4] == 0x02 && p[5] == 0x12)
+                return APP_PCDN_DOUYIN;
+            if (p[0] == 0x01 && len >= 4 && len <= 255 &&
+                p[2] == 0x00 && p[3] == len)
+                return APP_PCDN_DOUYIN;
+        }
+
+        /* 2353：两个端口上的固定报文头。 */
+        if ((ctx->dport == 25826 || ctx->sport == 25826) &&
+            len >= 1001 && memcmp(p, "\x00\x00\x00\x25", 4) == 0 &&
+            memcmp(p + 36, "\x00\x00\x08\x00", 4) == 0)
+            return APP_PCDN_JINNIUYUN;
+        if ((ctx->dport == 25600 || ctx->sport == 25600) &&
+            len >= 3 && p[0] == 0x05 && p[1] == 'F' && p[2] == 'K')
+            return APP_PCDN_JINNIUYUN;
+
+        /* 2282：30 字节报文的字段规律。 */
+        if (len == 30) {
+            /* 分支 A：尾部若干字节的数值关系。 */
+            if (abs((int)p[28] - (int)p[29]) <= 1 &&
+                abs((int)p[24] - (int)p[25]) <= 1 &&
+                abs((int)p[28] - (int)p[24]) == 1 &&
+                abs((int)p[28] - (int)p[27]) == 1)
+                return APP_PCDN_WANGXINYUN;
+            /* 分支 B：p[16..29] 共 14 字节的高 4 位全部相同。 */
+            int high_same = 1;
+            for (size_t i = 17; i <= 29; i++) {
+                if ((p[i] & 0xf0) != (p[16] & 0xf0)) {
+                    high_same = 0;
+                    break;
+                }
+            }
+            if (high_same)
+                return APP_PCDN_WANGXINYUN;
+        }
+
+        /* 2282：多包长度分布状态机。 */
+        if (ctx->pcdn_armed && ctx->pcdn_cnt && ctx->pcdn_hits) {
+            if (len >= 15 && len <= 21) {
+                *ctx->pcdn_armed = 1;
+                *ctx->pcdn_cnt = 0;
+                *ctx->pcdn_hits = 0;
+            } else if (*ctx->pcdn_armed) {
+                (*ctx->pcdn_cnt)++;
+                if (len == 1316 || len == 1317)
+                    (*ctx->pcdn_hits)++;
+                if (*ctx->pcdn_cnt >= 5) {
+                    uint8_t hits = *ctx->pcdn_hits;
+                    *ctx->pcdn_armed = 0;
+                    *ctx->pcdn_cnt = 0;
+                    *ctx->pcdn_hits = 0;
+                    if (hits >= 3)
+                        return APP_PCDN_WANGXINYUN;
+                }
+            }
+        }
+        return 0;
+    }
+
+    if (ctx->proto == 6) {
+        if (ctx->to_server && ctx->pkt_index == 1) {
+            /* 2283：两种首包固定头。 */
+            if (len == 21 && memcmp(p, "\x00\x00\x00\x11" "Chec", 8) == 0)
+                return APP_PCDN_TONGDAYUN;
+            if (len >= 17 && p[0] == 0x02 && p[1] == 0x00 &&
+                ((uint32_t)p[2] | ((uint32_t)p[3] << 8)) == len &&
+                p[4] == 0x00 && p[5] == 0x00 && p[16] == '#')
+                return APP_PCDN_TONGDAYUN;
+            /* 2287：节点之家首包固定前缀。 */
+            if (len >= 6 && memcmp(p, "\x12" "4\x00\x00\x00\x00", 6) == 0)
+                return APP_PCDN_JIEDIANZHIJIA;
+            /* 2288：金巢云首包固定长度与服务端口。 */
+            if (len == 32 && ctx->dport == 32998)
+                return APP_PCDN_JINCHAOYUN;
+            /* 2289：鲸享云首包固定前缀。 */
+            if (len >= 8 && memcmp(p, "\x00{\"TestT", 8) == 0)
+                return APP_PCDN_JINGXIANGYUN;
+            /* 2294：启航首包固定前缀。 */
+            if (len >= 8 && memcmp(p, "airm\x01\x01\x00\x00", 8) == 0)
+                return APP_PCDN_QIHANG;
+            /* 2302：蘑菇云首包 55 aa 头内嵌自洽长度。 */
+            if (len >= 8 && p[0] == 0x55 && p[1] == 0xaa &&
+                p[2] == 0x00 && p[3] == 0x00) {
+                uint32_t body = (uint32_t)p[4] |
+                                ((uint32_t)p[5] << 8) |
+                                ((uint32_t)p[6] << 16) |
+                                ((uint32_t)p[7] << 24);
+                if (body <= len && body + 8u == len)
+                    return APP_PCDN_MOGUYUN;
+            }
+            if (len >= 6 && memcmp(p, "MONI{\"", 6) == 0)
+                return APP_PCDN_MOGUYUN;
+        }
+
+        /* 2292：服务端回包固定 18 字节前缀。 */
+        if (!ctx->to_server && ctx->pkt_index == 1 && len == 18 &&
+            memcmp(p, "\x00\x00\x03\xe7\x00\x00\x00\x0a", 8) == 0)
+            return APP_PCDN_AISIYUNLIAN;
+
+        /* 2281：TCP 第二包固定 19 字节，尾部字节与头部偏移互相印证。 */
+        if (ctx->to_server && ctx->pkt_index == 2 && len == 19 &&
+            (p[18] == p[17] || p[18] == p[16]) && p[2] == p[16])
+            return APP_PCDN_DOUYIN;
+    }
+    return 0;
+}
+
+/* PCDN 的 HTTP 控制面判据。
+ * 只在 m_url 中、rules_match_url 未命中后调用，要求 TCP 客户端方向且有
+ * 载荷：2284 看原始请求行前缀（POST /api/api/config/），2290/2285 看解析
+ * 出的 URL 前缀，2294 看 Host 精确匹配并拒绝后缀伪装。 */
+static int match_pcdn_http(struct dpi_ctx *ctx)
+{
+    if (ctx->proto != 6 || !ctx->to_server ||
+        !ctx->payload || !ctx->payload_len)
+        return 0;
+    if (ctx->payload_len >= 21 &&
+        memcmp(ctx->payload, "POST /api/api/config/", 21) == 0)
+        return hit(ctx, APP_PCDN_YINHEBOX, IDENT_URL);
+    if (ctx->info.url[0] && strncmp(ctx->info.url, "/getonens", 9) == 0)
+        return hit(ctx, APP_PCDN_TIANTANG, IDENT_URL);
+    if (ctx->info.url[0] &&
+        strncmp(ctx->info.url, "/device/devicelog", 17) == 0)
+        return hit(ctx, APP_PCDN_JDWUXIANBAO, IDENT_URL);
+    if (ctx->info.host[0] &&
+        strncasecmp(ctx->info.host, "v2p.ndcyx.com", 13) == 0 &&
+        (ctx->info.host[13] == '\0' || ctx->info.host[13] == ':'))
+        return hit(ctx, APP_PCDN_QIHANG, IDENT_HOST);
+    return 0;
+}
+
 static int m_hooker(struct dpi_ctx *ctx, struct dpi_matcher *self)
 {
     (void)self;
@@ -266,6 +499,9 @@ static int m_hooker(struct dpi_ctx *ctx, struct dpi_matcher *self)
                                           ctx->dport, ctx->pkt_index,
                                           ctx->to_server ? 1 : 0,
                                           ctx->proto);
+    if (id)
+        return hit(ctx, id, IDENT_PAYLOAD);
+    id = match_pcdn_proto(ctx);
     return id ? hit(ctx, id, IDENT_PAYLOAD) : 0;
 }
 
@@ -335,10 +571,18 @@ static int m_url(struct dpi_ctx *ctx, struct dpi_matcher *self)
 {
     (void)self;
     ensure_parsed(ctx);
-    if (!ctx->info.url[0] || !ctx->rules)
+    if (!ctx->rules)
         return 0;
-    uint16_t id = rules_match_url(ctx->rules, ctx->info.url);
-    return id ? hit(ctx, id, IDENT_URL) : 0;
+    /* URL 规则未命中时再走 PCDN 控制面判据；只有 Host 的请求也要给
+     * 2294 一次机会，所以这里不能再用 url 是否为空提前返回。 */
+    if (!ctx->info.url[0] && !ctx->info.host[0])
+        return 0;
+    if (ctx->info.url[0]) {
+        uint16_t id = rules_match_url(ctx->rules, ctx->info.url);
+        if (id)
+            return hit(ctx, id, IDENT_URL);
+    }
+    return match_pcdn_http(ctx);
 }
 
 /* https_ja3_md5：JA3 指纹 */
