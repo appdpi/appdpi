@@ -12,6 +12,7 @@
 #include "flow.h"
 #include "geoip.h"
 #include "cdn.h"
+#include "oui.h"
 #include "hostinfo.h"
 #include "ipmap.h"
 #include "netseg.h"
@@ -187,6 +188,10 @@ static int64_t g_report_now_ms;
 static const char *g_cdn_path;
 static struct cdn_db *g_cdn;
 
+/* --oui 指定的厂商库；未指定或加载失败时为 NULL，输出不带厂商字段 */
+static const char *g_oui_path;
+static struct oui_db *g_oui;
+
 /* --geoip 收集到的路径，顺序即优先级 */
 #define GEOIP_MAX_SOURCES 8
 static const char *g_geoip_paths[GEOIP_MAX_SOURCES];
@@ -253,6 +258,7 @@ static void usage(const char *prog)
             "  --urlpack <库>     域名库（appdpi.urlpack），规则库判不出应用时\n"
             "                     按主域名补一层归属（可选）\n"
             "  --cdn <文件>       CDN 服务商库，给域名标上所属 CDN（可选）\n"
+            "  --oui <文件>       OUI 厂商库，给 MAC 标上厂商（可选）\n"
             "  --persist <目录>   把历史流量按天落盘，供 series 子命令查询（可选）\n"
             "  --series-dir <目录>     采样点目录（默认 <persist>/series）\n"
             "  --traffic-dir <目录>    流量日志目录（默认 <persist>/traffic）\n"
@@ -537,6 +543,13 @@ static int parse_args(int argc, char **argv, struct collector_opts *o,
                 return 2;
             }
             g_cdn_path = argv[++i];
+        }
+        else if (!strcmp(a, "--oui")) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "--oui 需要一个文件参数\n");
+                return 2;
+            }
+            g_oui_path = argv[++i];
         }
         else if (!strcmp(a, "--geoip")) {
             if (*ngeoip >= GEOIP_MAX_SOURCES) {
@@ -2140,13 +2153,21 @@ static void ip_emit_one(const struct dev_stat *d, void *arg)
 
     /* MAC 从邻居表拿；邻居表里没有就按 EUI-64 反推。仍旧拿不到就不发
      * 这个字段，不要编一个 */
+    const char *oui_mfg = NULL;
     if (g_hi) {
         char ebuf[18];
         const char *m = hostinfo_mac(g_hi, d->ipver, d->addr);
         if (!m || !m[0])
             m = hostinfo_mac_eui64(d->ipver, d->addr, ebuf, sizeof(ebuf));
-        if (m && m[0])
+        if (m && m[0]) {
             snprintf(mac, sizeof(mac), "\"mac\":\"%s\",", m);
+            if (g_oui) {
+                struct oui_info oi;
+
+                if (oui_lookup_str(g_oui, m, &oi) != OUI_NONE)
+                    oui_mfg = oi.mfg;
+            }
+        }
     }
 
     /* 主机名来自 DHCP/odhcpd 租约；拿不到就省略，不写空串或占位符。
@@ -2231,6 +2252,8 @@ static void ip_emit_one(const struct dev_stat *d, void *arg)
                      peak, (long long)life_ms, d->live_state ? 1u : 0u,
                      (unsigned int)d->top_app,
                      bridge, vlan, mac, hostname);
+    if (n > 0 && (size_t)n < sizeof(buf) && oui_mfg)
+        n = logx_json_add_str(buf, sizeof(buf), n, "manufacturer", oui_mfg);
     if (n > 0 && (size_t)n < sizeof(buf)) {
         if (logx_emit(g_logx, LOGX_IP, now_realtime_ms(), buf) == 0) {
             stats_dev_peak_reset(ctx->st, d->ipver, d->addr);
@@ -3215,6 +3238,23 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                 jsonq_puts(f, mac);
                 fprintf(f, ",\"hostname\":");
                 jsonq_puts(f, hn);
+                /* 厂商只在库加载且拿到 MAC 时查。随机 MAC 直接打标；命中时
+                 * 原始全称与简称相同就不再重复一遍，省设备表的体积。 */
+                if (g_oui && mac) {
+                    struct oui_info oi;
+                    int ost = oui_lookup_str(g_oui, mac, &oi);
+
+                    if (ost == OUI_RANDOMIZED) {
+                        fputs(",\"mfg\":\"Randomized MAC\",\"mfg_laa\":1", f);
+                    } else if (ost == OUI_HIT) {
+                        fputs(",\"mfg\":", f);
+                        jsonq_puts(f, oi.mfg);
+                        if (oi.raw && oi.mfg && strcmp(oi.raw, oi.mfg) != 0) {
+                            fputs(",\"mfg_raw\":", f);
+                            jsonq_puts(f, oi.raw);
+                        }
+                    }
+                }
                 /* 分族累计：面板的设备详情按"IPv4 累计 / IPv6 累计"两行显示，
                  * 不变式 v4_bytes + v6_bytes == in_bytes + out_bytes 由两者
                  * 同源保证（同一个记账点按 ipver 分流）。 */
@@ -4056,6 +4096,13 @@ static int report_doc_write(const char *path, struct stats *st, int topn)
     fputs(",\"url_version\":", f);
     jsonq_puts(f, g_url ? urlpack_version(g_url) : "");
     fprintf(f, ",\"url_entries\":%u", g_url ? urlpack_count(g_url) : 0);
+    /* OUI 厂商库：文件加载失败或为空时面板隐藏厂商列。 */
+    {
+        int oui_n = g_oui ? oui_db_count(g_oui) : 0;
+
+        fprintf(f, ",\"oui_lib\":\"%s\",\"oui_entries\":%d",
+                oui_n > 0 ? "ok" : "absent", oui_n);
+    }
     /* 累计包数与平均包率。系统状态页要判断"引擎是不是还活着、吞吐多少"，
      * 每秒快照带一次比让面板自己做差分离散值稳。 */
     fprintf(f, ",\"pkts\":%llu", (unsigned long long)g_meta.pkts);
@@ -8577,6 +8624,22 @@ static void log_fill_common(struct traffic_rec *r, const struct tuple *k,
 
         snprintf(r->src_host, sizeof(r->src_host), "%s", hn ? hn : "");
     }
+    r->src_mfg[0] = '\0';
+    r->src_mfg_raw[0] = '\0';
+    if (g_oui && r->src_mac[0]) {
+        struct oui_info oi;
+        int ost = oui_lookup_str(g_oui, r->src_mac, &oi);
+
+        if (ost == OUI_HIT) {
+            snprintf(r->src_mfg, sizeof(r->src_mfg), "%s",
+                     oi.mfg ? oi.mfg : "");
+            if (oi.raw && oi.mfg && strcmp(oi.raw, oi.mfg) != 0)
+                snprintf(r->src_mfg_raw, sizeof(r->src_mfg_raw), "%s",
+                         oi.raw);
+        } else if (ost == OUI_RANDOMIZED) {
+            snprintf(r->src_mfg, sizeof(r->src_mfg), "%s", "Randomized MAC");
+        }
+    }
 
     /* 对端地理：只查对端。客户端是内网设备，查了基本是空，白花一次查找 */
     {
@@ -10257,6 +10320,15 @@ int main(int argc, char **argv)
             LOGI("CDN 库：%s（%d 条）", g_cdn_path, cdn_db_count(g_cdn));
     }
 
+    /* OUI 厂商库也是可选增强：加载失败只告警，不阻断采集。 */
+    if (g_oui_path) {
+        g_oui = oui_db_open(g_oui_path);
+        if (!g_oui)
+            LOGW("OUI 厂商库加载失败，输出不带厂商字段：%s", g_oui_path);
+        else
+            LOGI("OUI 厂商库：%s（%d 条）", g_oui_path, oui_db_count(g_oui));
+    }
+
     /* 地理库是可选增强：加载失败只告警，不阻断采集。 */
     if (n_geoip > 0) {
         char gerr[256];
@@ -10358,6 +10430,7 @@ int main(int argc, char **argv)
 
     o.duration_s = duration;   /* 必须在 collector_new 之前赋值（按值复制） */
     o.geoip = g_geoip;         /* 日志的 flow/dns/peer 地理字段 */
+    o.oui = g_oui;             /* 日志的 flow 厂商字段 */
 
     /* 历史采样靠每秒的回调驱动，所以开了 --persist 就必须有 report 节拍。
      * 用户没指定 --report 时补成 1 秒，指定的更小也抬到 1 秒。 */
@@ -10994,5 +11067,7 @@ int main(int argc, char **argv)
         rules_free(rs);
     urlpack_free(g_url);
     g_url = NULL;
+    oui_db_close(g_oui);
+    g_oui = NULL;
     return rc == 0 ? 0 : 1;
 }

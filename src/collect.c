@@ -10,6 +10,7 @@
 #include "pkt.h"
 #include "rules.h"
 #include "stats.h"
+#include "oui.h"
 
 #ifndef APPDFI_NO_PCAP
 #include <pcap.h>
@@ -971,6 +972,14 @@ static void flow_emit_settle(struct collector *c, const struct flow *f,
             snprintf(mac, sizeof mac, "%02x:%02x:%02x:%02x:%02x:%02x",
                      m[0], m[1], m[2], m[3], m[4], m[5]);
     }
+    /* 厂商同样只在查得到时出现：随机 MAC 也由 oui_lookup_str 标出来。 */
+    const char *mfg = NULL;
+    if (c->o.oui && mac[0]) {
+        struct oui_info oi;
+
+        if (oui_lookup_str(c->o.oui, mac, &oi) != OUI_NONE)
+            mfg = oi.mfg;
+    }
     const char *ifname = c->o.iface ? c->o.iface : "";
     unsigned long long btotal = bc2s + bs2c;
 
@@ -1072,6 +1081,8 @@ static void flow_emit_settle(struct collector *c, const struct flow *f,
         n = json_appendf(buf, sizeof buf, n, ",\"ifname\":\"%s\"", ifname);
     if (n > 0 && (size_t)n < sizeof buf && mac[0])
         n = json_appendf(buf, sizeof buf, n, ",\"mac\":\"%s\"", mac);
+    if (n > 0 && (size_t)n < sizeof buf && mfg)
+        n = logx_json_add_str(buf, sizeof buf, n, "manufacturer", mfg);
     if (n > 0 && (size_t)n < sizeof buf && has_geo)
         n = geo_append(buf, sizeof buf, n, &geo);
     if (n > 0 && (size_t)n < sizeof buf &&
