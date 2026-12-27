@@ -1912,17 +1912,7 @@ function devLabelCell(dev) {
 		return '-';
 	const host = dhcpHostByMac(dev.mac) || String(dev.hostname || '').trim();
 	const mac = dev.mac || '';
-	/* OS/厂商徽标：引擎从 DHCP 主机名推断（诊断列，只展示不参与归属）。
-	 * vendor 有值时与 OS 一起显示，例如 "Android · Xiaomi"。 */
-	const osBits = [];
-	if (dev.os)
-		osBits.push(String(dev.os));
-	if (dev.vendor)
-		osBits.push(String(dev.vendor));
-	const osLine = osBits.length
-		? E('div', { 'class': 'appdpi-addr-v6' }, [ osBits.join(' · ') ])
-		: null;
-	const bits = [ host, osLine, mac ? E('div', { 'class': 'appdpi-addr-v6' }, [ mac ]) : null ]
+	const bits = [ host, mac ? E('div', { 'class': 'appdpi-addr-v6' }, [ mac ]) : null ]
 		.filter(function (x) { return x !== null; });
 	if (!bits.length)
 		return '-';

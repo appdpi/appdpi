@@ -289,18 +289,7 @@ return view.extend({
 			 * 隧道连接，引擎按流取平均，这里原样显示整数。 */
 			box(_('MSS'), (src.mss != null)
 				? (String(src.mss) + ' B') : '-'),
-			box(_('Retransmissions'), String(src.retrans || 0)),
-			/* 诊断列：OS 家族（DHCP 主机名推断）。 */
-			(src.os || src.vendor)
-				? box(_('OS / Vendor'),
-					[src.os, src.vendor].filter(Boolean).join(' · '))
-				: null,
-			/* 身份池条目：账号参数提取（kind=val，最多 8 条，诊断用） */
-			Array.isArray(src.identities) && src.identities.length
-				? box(_('Identities'), src.identities.map(function (x) {
-					return x.kind + '=' + x.val;
-				}).join(', '))
-				: null
+			box(_('Retransmissions'), String(src.retrans || 0))
 		].filter(Boolean) : [];
 
 		return E('div', { 'class': 'cbi-section' }, [

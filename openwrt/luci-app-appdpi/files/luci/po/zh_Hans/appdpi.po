@@ -608,10 +608,6 @@ msgstr "握手时延"
 
 msgid "Handshake Trend"
 msgstr "建连趋势"
-msgid "Identities"
-msgstr "身份（账号参数提取）"
-msgid "OS / Vendor"
-msgstr "操作系统 / 厂商"
 msgid "SYN TTL"
 msgstr "SYN TTL（OS 家族对照）"
 

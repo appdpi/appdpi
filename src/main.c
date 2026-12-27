@@ -13,7 +13,6 @@
 #include "geoip.h"
 #include "cdn.h"
 #include "hostinfo.h"
-#include "identity.h"
 #include "ipmap.h"
 #include "netseg.h"
 #include "rate.h"
@@ -2649,7 +2648,6 @@ static void report_tick(void *ud)
         static long long last_ipmap_flush;
         if (now_ms - last_ipmap_flush >= 60000) {
             ipmap_flush((uint64_t)now_ms);
-            idpool_flush(now_ms);
             last_ipmap_flush = now_ms;
         }
     }
@@ -3049,87 +3047,6 @@ done:
     free(grp);
 }
 
-/* ---- 设备行的虚拟身份（[identity] 段的展示端） ------------------------
- *
- * 采集侧把「载荷里出现 uin=/vuin= 这类账号参数」记到客户端地址名下
- * （identity.c 的池），这里在 devices 段的每行设备上按主地址查出来追加
- * 输出。身份是地址的属性，设备行可能按 MAC 合并了多个地址——只查主地址
- * r->ip，与面板"这台终端是谁"的口径一致；合并进来的其它地址在 ips 段
- * 有各自的行，那里不重复这份字段。
- *
- * ctl/报告路径，不是热路径：地址在 dev_row 里只有字符串形式，解析回
- * 二进制走 inet_pton。查询与输出都在栈上，不分配。 */
-#define DEV_IDENTITIES_MAX 8
-
-/* 一条待输出的身份。idpool 的槽位会被采集线程并发改写（put 原地更新
- * last_ms、池满时淘汰重写），指针不能跨查询保存——回调里把值拷进本地
- * 定长缓冲，输出用的永远是这份快照。 */
-struct dev_ident {
-    char     kind[IDPOOL_KIND_MAX];
-    char     val[IDPOOL_VAL_MAX];
-    uint16_t app;
-    int64_t  last_ms;
-};
-
-struct dev_ident_bag {
-    struct dev_ident e[DEV_IDENTITIES_MAX];
-    int n;
-};
-
-/* idpool_query 的收集回调：查询已按 last_ms 从新到旧交，装满 8 条就停 */
-static int dev_ident_collect(const char *kind, const char *val, uint16_t app,
-                             int64_t first_ms, int64_t last_ms, void *ud)
-{
-    (void)first_ms;
-    struct dev_ident_bag *bag = ud;
-    if (bag->n >= DEV_IDENTITIES_MAX)
-        return 1;                       /* 截断：只要最近活跃的几条 */
-    struct dev_ident *d = &bag->e[bag->n++];
-    snprintf(d->kind, sizeof(d->kind), "%s", kind);
-    snprintf(d->val, sizeof(d->val), "%s", val);
-    d->app = app;
-    d->last_ms = last_ms;
-    return 0;
-}
-
-/* 把主地址解析成 idpool 的键形态（16 字节）。池的键是 pkt_info 里
- * src/dst 联合体的 16 字节视图：v4 只占前 4 字节（pkt_parse 对整个
- * pkt_info 先 memset，其余 12 字节恒为 0），v6 占满 16 字节。这里
- * memset 后按族填入，两边才能对上。 */
-static int dev_ident_key(const struct dev_row *r, uint8_t ipver, uint8_t out[16])
-{
-    memset(out, 0, 16);
-    if (ipver == 4)
-        return inet_pton(AF_INET, r->ip, out) == 1;
-    if (ipver == 6)
-        return inet_pton(AF_INET6, r->ip, out) == 1;
-    return 0;
-}
-
-/* 在设备行对象收尾处追加 "identities":[...]。没有身份时什么都不输出——
- * 面板与旧读端按缺字段处理，空数组只会让每行多 16 字节。 */
-static void dev_identities_emit(FILE *f, const struct dev_row *r)
-{
-    uint8_t key[16];
-    if (!r->ip[0] || !dev_ident_key(r, r->ipver, key))
-        return;
-    struct dev_ident_bag bag;
-    memset(&bag, 0, sizeof(bag));
-    idpool_query(r->ipver, key, dev_ident_collect, &bag);
-    if (!bag.n)
-        return;
-    fprintf(f, ",\"identities\":[");
-    for (int i = 0; i < bag.n; i++) {
-        fprintf(f, "%s{\"kind\":", i ? "," : "");
-        jsonq_puts(f, bag.e[i].kind);
-        fprintf(f, ",\"val\":");
-        jsonq_puts(f, bag.e[i].val);
-        fprintf(f, ",\"app\":%u,\"last_ms\":%lld}",
-                (unsigned)bag.e[i].app, (long long)bag.e[i].last_ms);
-    }
-    fputc(']', f);
-}
-
 static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                       int doc, int *first)
 {
@@ -3271,22 +3188,6 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                 jsonq_puts(f, mac);
                 fprintf(f, ",\"hostname\":");
                 jsonq_puts(f, hn);
-                /* OS 家族与厂商：从 DHCP 主机名推断（各平台默认主机名规范：
-                 * Android-<hash>/DESKTOP-<7位>/iPhone/…），主机名判不出厂商
-                 * 时 MAC OUI 兜底。判不出 OS 不写字段（与 hostname 同规则）。 */
-                char osbuf[16], vbuf[24];
-                if (hn && hostinfo_os_from_name(hn, osbuf, sizeof(osbuf),
-                                                vbuf, sizeof(vbuf))) {
-                    fprintf(f, ",\"os\":");
-                    jsonq_puts(f, osbuf);
-                    /* 主机名没带出厂商时用 MAC OUI 兜底补一次 */
-                    if (!vbuf[0] && mac)
-                        hostinfo_vendor_from_mac(mac, vbuf, sizeof(vbuf));
-                    if (vbuf[0]) {
-                        fprintf(f, ",\"vendor\":");
-                        jsonq_puts(f, vbuf);
-                    }
-                }
                 /* 分族累计：面板的设备详情按"IPv4 累计 / IPv6 累计"两行显示，
                  * 不变式 v4_bytes + v6_bytes == in_bytes + out_bytes 由两者
                  * 同源保证（同一个记账点按 ipver 分流）。 */
@@ -3357,16 +3258,13 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                                        r->syn_ttl_n));
                 /* PCDN/转发型节点行为兜底（v1）：设备级疑似标志 + 证据。
                  * 只在判为疑似时输出——绝大多数设备没有这个字段，行宽
-                 * 不为它买单（与 identities 的"无数据不出字段"同一规则）。
+                 * 不为它买单（"无数据不出字段"同一规则）。
                  * up_ratio 是小数（万分比换算），读端只做展示/复核用，
                  * v1 不参与归属。 */
                 if (r->pcdn_like)
                     fprintf(f, ",\"pcdn_like\":{\"peers\":%u,\"up_ratio\":%.2f}",
                             (unsigned)r->pcdn_peers,
                             (double)r->pcdn_up / 10000.0);
-                /* 虚拟身份：这台终端最近用过的账号（[identity] 段提取，
-                 * identity.c 落池）。放在行尾，读端按缺字段兼容。 */
-                dev_identities_emit(f, r);
                 fputc('}', f);
             }
             free(g_devrows);

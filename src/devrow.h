@@ -44,7 +44,7 @@ struct dev_row {
     int64_t last_seen;              /* 毫秒时间戳，面板显示"最近活动" */
     /* PCDN/转发型节点行为兜底（v1）：行为面疑似标志，不改应用归属。
      * 口径见 stats.h 的 dev_stat 注释与 private/doc/ops/pcdn-detection.md。
-     * pcdn_like 为 0 时输出层不写任何字段（与 identities 同规则）。 */
+     * pcdn_like 为 0 时输出层不写任何字段（无数据不出字段）。 */
     uint16_t pcdn_peers;            /* 未识别流的对端数 */
     uint16_t pcdn_up;               /* 上行占比，万分比 */
     uint8_t  pcdn_like;
