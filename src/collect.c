@@ -1473,6 +1473,15 @@ static void try_identify(struct collector *c, struct flow *f, const struct pkt_i
     }
 }
 
+/* 判断 IPv6 地址是否为未指定地址 ::（16 字节全零）。 */
+static int addr6_is_unspec(const uint8_t *a)
+{
+    for (int i = 0; i < 16; i++)
+        if (a[i])
+            return 0;
+    return 1;
+}
+
 void collector_feed(struct collector *c, const uint8_t *buf, uint32_t caplen,
                     uint32_t wirelen, int64_t ts_ms, int dlt)
 {
@@ -1481,6 +1490,16 @@ void collector_feed(struct collector *c, const uint8_t *buf, uint32_t caplen,
         c->cnt.parse_fail++;
         return;
     }
+    /* 过滤纯 IPv6 链路本地组播控制报文（ICMPv6 的 ND/MLD 等）：
+     * 局域网里的虚拟机/IoT 会周期性发 RS/RA/NS/NA/MLD，源地址只有
+     * fe80::/10 或未指定地址 ::，目的地址在 ff00::/8。这类报文不承载
+     * 用户流量，却会在设备表里给源地址建条目，生成没有真实 IP 的幽灵
+     * 设备。只拦源为链路本地/未指定、目的为组播的 ICMPv6，不影响
+     * IPv4、公网/ULA IPv6 与应用层组播（如 2299 多媒体 UDP）的统计。 */
+    if (pi.ipver == 6 && pi.proto == 58 && pi.dst.v6[0] == 0xff &&
+        ((pi.src.v6[0] == 0xfe && (pi.src.v6[1] & 0xc0) == 0x80) ||
+         addr6_is_unspec(pi.src.v6)))
+        return;
     c->cnt.pkts++;
     c->cnt.bytes += wirelen;
     /* DNS 超时只在有包推进时扫描；放在解析失败之后、建流之前，超时

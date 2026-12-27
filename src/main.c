@@ -854,6 +854,7 @@ static void collect_dev(const struct dev_stat *d, void *arg)
                                                 hit, expired)
                       : (uint8_t)(hit ? 1 : 0);
     }
+    r->ever_live = (d->ever_live || r->live) ? 1 : 0;
     if (fresh) {
         r->n_addrs = 1;
         r->n_addrs_total = 1;
@@ -882,6 +883,7 @@ static void collect_dev(const struct dev_stat *d, void *arg)
             }
             /* 路由器自己的地址恒在用 */
             r->live = 1;
+            r->ever_live = 1;
             for (size_t k = 0; k < g_nlocal; k++) {
                 if (strcmp(g_local[k].ifname, le->ifname) != 0)
                     continue;
@@ -1046,6 +1048,21 @@ static void fill_last_addrs(struct stats *st, struct dev_row *r)
     }
 }
 
+/* 离线行的历史地址是否只剩下链路本地地址（fe80::/10）或为空。
+ * 没有真实 IPv4 / 公网 / ULA IPv6 的离线行不能代表一台上过网的设备；
+ * 未开启 --linklocal 时这类行不展示。任一地址不是链路本地（含 v4）就
+ * 返回 0，保证正常设备的历史地址不会被误删。 */
+static int last_addrs_only_linklocal(const struct dev_row *r)
+{
+    for (uint8_t i = 0; i < r->n_last_addrs; i++) {
+        uint8_t b[16];
+        if (inet_pton(AF_INET6, r->last_addrs[i], b) != 1 ||
+            !IN6_IS_ADDR_LINKLOCAL(b))
+            return 0;
+    }
+    return 1;
+}
+
 /* 设备段排序：在线优先，其次按流量降序。
  *
  * 为什么在线优先而不是纯流量：离线设备不管跑过多少流量，都不该和在线设备
@@ -1148,6 +1165,7 @@ static void merge_devs_by_mac(struct dev_row *rows, uint32_t *pn)
              * live 取决于行序——真机上出现过"v4 那行已离线、fe80 那行
              * 还在邻居表"，合成后 live=0 却带着 fe80 地址的自相矛盾状态。 */
             rows[i].live = rows[i].live || rows[j].live;
+            rows[i].ever_live = rows[i].ever_live || rows[j].ever_live;
             rows[i].conns += rows[j].conns;
             rows[i].in_bytes += rows[j].in_bytes;
             rows[i].out_bytes += rows[j].out_bytes;
@@ -3138,6 +3156,15 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                 uint32_t w = 0;
                 for (uint32_t i = 0; i < n; i++) {
                     const struct dev_row *r = &g_devrows[i];
+                    /* 本次运行期间从未在线过的行是残留统计，不作为离线
+                     * 设备输出；真正连过、后来离线的设备 ever_live 仍为 1。 */
+                    if (!r->live && !r->ever_live)
+                        continue;
+                    /* 离线且没有在用地址：只剩 fe80:: 历史地址的行在未开启
+                     * --linklocal 时同样不展示（历史地址为空也一并丢掉）。 */
+                    if (!r->live && !g_linklocal && r->n_addrs == 0 &&
+                        last_addrs_only_linklocal(r))
+                        continue;
                     if (!r->live && !r->mac[0] && !r->ip[0] &&
                         r->n_addrs == 0 && r->n_last_addrs == 0)
                         continue;
