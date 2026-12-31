@@ -14,7 +14,7 @@ note	规则库记录统计
 
 [apps]
 app_id	cat_id	name	name_zh	group_id	group_name	group_name_zh	rule_count	coverage	ipcache
-1	11	http	WWW	1035	httpgroup	HTTP协议	10	rules	-
+1	11	http	WWW	1035	httpgroup	HTTP协议	0	none	-
 2	1	ssh	SSH	1025	general	常用协议	0	engine	node
 3	1	telnet	Telnet	1025	general	常用协议	0	engine	node
 4	1	ftp	FTP	1025	general	常用协议	0	hooker_medium,engine	node
@@ -569,10 +569,10 @@ app_id	cat_id	name	name_zh	group_id	group_name	group_name_zh	rule_count	coverage
 556	5	spotify	Spotify	1029	stream	流媒体	4	rules,subkeys	-
 557	7	changanhuanxiang	长安幻想	1031	game	网络游戏	0	none	-
 558	1	ssr	SSR	1025	general	常用协议	0	none	-
-559	4	wechat	微信聊天	1028	social	社交	10	rules,hooker,hooker_medium,magic,subkeys	node
+559	4	wechat	微信聊天	1028	social	社交	11	rules,hooker,hooker_medium,magic,subkeys	node
 560	5	changya	唱鸭	1029	stream	流媒体	2	rules,magic	-
 561	5	imagineworld	ImagineWorld	1029	stream	流媒体	0	none	node
-562	11	xiaomicloud	小米云	1035	httpgroup	HTTP协议	2	rules	-
+562	11	xiaomicloud	小米云	1035	httpgroup	HTTP协议	4	rules	-
 563	1	fanggezi	方格子	1025	general	常用协议	0	hooker,magic	node
 564	7	wuhun	武魂	1031	game	网络游戏	1	rules	node
 565	7	jipinfeiche	极品飞车	1031	game	网络游戏	0	hooker	-
@@ -623,7 +623,7 @@ app_id	cat_id	name	name_zh	group_id	group_name	group_name_zh	rule_count	coverage
 610	7	qiangshenji	枪神纪	1031	game	网络游戏	0	none	node
 611	7	quanjunchuji	三角洲行动/和平精英	1031	game	网络游戏	8	rules,hooker	node
 612	10	ipv6inv4	IPv6-Encap	1034	other	其它	0	none	-
-613	11	douyin	抖音	1035	httpgroup	HTTP协议	42	rules,subkeys	-
+613	11	douyin	抖音	1035	httpgroup	HTTP协议	43	rules,subkeys	-
 614	4	qtyuyin	QT语音	1028	social	社交	0	magic	node
 615	7	zuihouyipao	最后一炮	1031	game	网络游戏	0	none	node
 616	4	whatsappav	WhatsApp音视频	1028	social	社交	0	magic	-
@@ -739,7 +739,7 @@ app_id	cat_id	name	name_zh	group_id	group_name	group_name_zh	rule_count	coverage
 726	11	aliyunpan	阿里云盘	1035	httpgroup	HTTP协议	7	rules,subkeys	-
 727	1	leishenjiasu	雷神加速器	1025	general	常用协议	11	rules,magic,subkeys	node
 728	11	fengyunzhibo	风云直播	1035	httpgroup	HTTP协议	1	rules	-
-729	11	sinaweipan	新浪微盘	1035	httpgroup	HTTP协议	12	rules,subkeys	-
+729	11	sinaweipan	新浪微盘	1035	httpgroup	HTTP协议	13	rules,subkeys	-
 730	4	whatsapp	WhatsApp	1028	social	社交	5	rules,hooker,hooker_medium,magic	node
 731	4	line	Line	1028	social	社交	6	rules,hooker,hooker_medium	node
 732	7	daotachuanqi	刀塔传奇	1031	game	网络游戏	0	hooker_medium	node
@@ -1051,7 +1051,7 @@ app_id	cat_id	name	name_zh	group_id	group_name	group_name_zh	rule_count	coverage
 2016	9	wpsupload	WPS上传	1033	business	商业系统	1	rules	-
 2017	9	wpsdownload	WPS下载	1033	business	商业系统	1	rules	-
 2018	11	weixinzhibo	微信直播	1035	httpgroup	HTTP协议	5	rules,subkeys	-
-2019	11	weixinshipinhao	微信视频号	1035	httpgroup	HTTP协议	4	rules,subkeys	-
+2019	11	weixinshipinhao	微信视频号	1035	httpgroup	HTTP协议	5	rules,subkeys	-
 2020	11	hanjutv	韩剧TV	1035	httpgroup	HTTP协议	5	rules	-
 2021	9	ylyun	亿联会议	1033	business	商业系统	3	rules,hooker	-
 2022	4	zalo	Zalo	1028	social	社交	4	rules,hooker	-
@@ -1590,7 +1590,7 @@ app_id	cat_id	name	name_zh	group_id	group_name	group_name_zh	rule_count	coverage
 2557	12	joom	Joom	1036	mobile	移动应用	2	rules	-
 2558	12	myfitnesspal	MyFitnesspal	1036	mobile	移动应用	2	rules	-
 2559	12	strava	Strava	1036	mobile	移动应用	1	rules	-
-2560	7	peacock	Peacock	1031	game	网络游戏	3	rules,subkeys	-
+2560	7	peacock	Peacock	1031	game	网络游戏	1	rules	-
 2561	7	monopoly	MONOPOLY	1031	game	网络游戏	1	rules	-
 2562	7	thetower	TheTower	1031	game	网络游戏	1	rules	-
 2563	11	plutotv	Plutotv	1035	httpgroup	HTTP协议	1	rules	-
@@ -6408,16 +6408,16 @@ R04619	ua	contains	vp.swf	0		httpswfkey_data	45	24		unmapped	app_id=0 不在有�
 R04620	ua	contains	refimg	0		httpswfkey_data	46	24		unmapped	app_id=0 不在有效区间		
 R04621	ua	contains	imgo	0		httpswfkey_data	47	24		unmapped	app_id=0 不在有效区间		
 R04622	ua	contains	hunant	0		httpswfkey_data	48	24		unmapped	app_id=0 不在有效区间		
-R04623	url	contains	302_type=	1	http	httpargkey_data	0	24		active			WWW
-R04624	url	contains	block=	1	http	httpargkey_data	1	24		active			WWW
-R04625	url	contains	chunk_pos=	1	http	httpargkey_data	2	24		active			WWW
-R04626	url	contains	htcmd=0x	1	http	httpargkey_data	3	24		active			WWW
-R04627	url	contains	bkt=	1	http	httpargkey_data	4	24		active			WWW
-R04628	url	contains	startid=	1	http	httpargkey_data	5	24		active			WWW
-R04629	url	contains	vuin=	1	http	httpargkey_data	6	24		active			WWW
-R04630	url	contains	mkey=	1	http	httpargkey_data	7	24		active			WWW
-R04631	url	contains	host=	1	http	httpargkey_data	8	24		active			WWW
-R04632	url	contains	x-vdisk-cuid	1	http	httpargkey_data	9	24		active			WWW
+R04623	url	contains	302_type=	613	douyin	httpargkey_data	0	24		active			抖音
+R04624	url	contains	block=	562	xiaomicloud	httpargkey_data	1	24		active			小米云
+R04625	url	contains	chunk_pos=	562	xiaomicloud	httpargkey_data	2	24		active			小米云
+R04626	url	contains	htcmd=0x	0		httpargkey_data	3	24		unmapped	app_id=0 不在有效区间		
+R04627	url	contains	bkt=	0		httpargkey_data	4	24		unmapped	app_id=0 不在有效区间		
+R04628	url	contains	startid=	0		httpargkey_data	5	24		unmapped	app_id=0 不在有效区间		
+R04629	url	contains	vuin=	0		httpargkey_data	6	24		unmapped	app_id=0 不在有效区间		
+R04630	url	contains	mkey=	0		httpargkey_data	7	24		unmapped	app_id=0 不在有效区间		
+R04631	url	contains	host=	0		httpargkey_data	8	24		unmapped	app_id=0 不在有效区间		
+R04632	url	contains	x-vdisk-cuid	729	sinaweipan	httpargkey_data	9	24		active			新浪微盘
 R04633	url	contains	<_METHOD_NAME_>	0		httpargkey_data	10	24		unmapped	app_id=0 不在有效区间		
 R04634	url	contains	uin=	0		httpargkey_data	11	24		unmapped	app_id=0 不在有效区间		
 R04635	url	contains	pttype=	0		httpargkey_data	12	24		unmapped	app_id=0 不在有效区间		
@@ -9351,7 +9351,7 @@ subkey_id	main_domain	main_app	pattern	app_id	match	segment
 452	.qq.com	786	inews	2066	suffix	snikey_data
 453	.qq.com	786	video	186	suffix	hostkey_data
 454	.qq.com	786	netbar	883	suffix	snikey_data
-455	.qq.com	786	weixin	2560	suffix	hostkey_data
+455	.qq.com	786	weixin	559	suffix	hostkey_data
 456	.qq.com	786	weread	982	dot-suffix	snikey_data
 457	.qq.com	786	mlive.y	360	suffix	hostkey_data
 458	.qq.com	786	qqmusic	360	suffix	hostkey_data
@@ -9497,7 +9497,7 @@ subkey_id	main_domain	main_app	pattern	app_id	match	segment
 598	.qq.com	786	lts	186	prefix	hostkey_data
 599	.qq.com	786	dldir	2234	prefix	snikey_data
 600	.qq.com	786	video	186	prefix	snikey_data
-601	.qq.com	786	finder	2560	prefix	hostkey_data
+601	.qq.com	786	finder	2019	prefix	hostkey_data
 602	.qq.com	786	api.val	786	prefix	snikey_data
 603	.qq.com	786	repo.df	529	prefix	hostkey_data
 604	.qq.com	786	down.val	761	prefix	hostkey_data
