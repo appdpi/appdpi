@@ -25,6 +25,7 @@ appdpi version
 | `rules` | 按应用号查看规则库中的规则 |
 | `custom` | 管理用户自定义应用 |
 | `urlpack` | 查看域名库内容 |
+| `facts` | 通过本地 Unix 域套接字按需查询历史关系明细 |
 
 ## 离线回放
 
@@ -69,6 +70,17 @@ appdpi version
 - `--cdn <文件>`：附加 CDN 归属
 - `--block-mode nft|none`：阻断模式
 - `--log-dir <目录>`、`--log-http <地址>`、`--log-syslog <地址>`：日志外发目标
+
+## 事实明细查询
+
+在线抓包且启用周期报告（`--report > 0`）时，引擎在 `--out` 同目录监听本地 Unix 域套接字 `ctl.sock`（权限 `0600`，退出时清理）。`facts.jsonl` 只导出最近 4096 条热明细；完整事实集通过 `facts query` 按需查询：
+
+```sh
+appdpi facts query --output /var/run/appdpi/status.json \
+    --app 5 --domain example.com --limit 100
+```
+
+`--output` 默认 `/var/run/appdpi/status.json`，并据此推导 `ctl.sock` 路径。`--app`、`--domain`、`--peer`、`--dev` 均可选，过滤条件为精确匹配；`--limit` 默认 `256`，上限 `2048`。命令把服务端返回的 JSONL 原样写到标准输出，与服务端通信超时为 2 秒，正常查询在 20 ms 内完成。没有周期报告（`--report 0`）或离线 `--pcap` 回放模式不启动套接字。
 
 ## 规则查询
 

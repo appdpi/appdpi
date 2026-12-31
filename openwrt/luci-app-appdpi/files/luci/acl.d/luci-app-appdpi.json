@@ -107,6 +107,9 @@
     ],
     "/usr/bin/appdpi trafficlog *": [
      "exec"
+    ],
+    "/usr/bin/appdpi facts *": [
+     "exec"
     ]
    },
    "ubus": {
@@ -189,6 +192,9 @@
      "exec"
     ],
     "/usr/bin/appdpi trafficlog *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi facts *": [
      "exec"
     ]
    },

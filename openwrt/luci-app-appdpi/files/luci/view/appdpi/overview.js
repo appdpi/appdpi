@@ -155,11 +155,6 @@ function moreLink(page, tab, label) {
 		E('span', { 'style': 'padding:0 .45em 0 .1em; margin-left:-.05em' }, [ '\u00bb' ])
 	]);
 }
-/* 应用名可点这件事三个页面都要，实现只留一份在 aui.appCell 里；
- * 这里只剩"包一层 td" */
-function appCell(doc, names, appId) {
-	return cell(aui.appCell(doc, names, appId));
-}
 
 /* 概览每张表只显示前 N 行（默认 20，可在设置里改）。被截掉的那些如果不
  * 说一声，用户看到的就是"某个设备/应用时有时无"——它只是在第 N 名边界上
@@ -403,7 +398,7 @@ return view.extend({
 			E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
 			E('th', { 'class': 'th' }, [ _('Downstream Rate') ]),
 			E('th', { 'class': 'th' }, [ _('Upstream Rate') ]),
-			E('th', { 'class': 'th' }, [ _('Top Application') ]),
+			E('th', { 'class': 'th' }, [ _('Active Applications') ]),
 			E('th', { 'class': 'th' }, [ _('Online Time') ]),
 			E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 		);
@@ -460,7 +455,8 @@ return view.extend({
 				aui.num(io.up, d.out_bytes),
 				aui.num(aui.fmtRate(d.in_bps), d.in_bps),
 				aui.num(aui.fmtRate(d.out_bps), d.out_bps),
-				appCell(doc, names, d.top_app),
+				/* 与「在线用户」同一口径：按最近活动时间排序，最多 5 个 */
+				aui.activeAppsCell(doc, d, names, 5),
 				aui.num(aui.fmtDuration(d.online_ms), d.online_ms),
 				/* 与流量详情页同一套相对时间（自己是不是刚被写过，
 				 * 比"在线时长"更能看出这台设备还在不在） */

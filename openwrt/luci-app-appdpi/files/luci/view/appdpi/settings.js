@@ -90,7 +90,7 @@ const ENGINE = [
 	[ 'main', 'idle', '0', _('How long an idle connection stays in the flow table, in seconds. Leave 0 (recommended) for per-protocol values: TCP 1200, UDP 200. A number here applies to both protocols.'), true ],
 	[ 'main', 'total_max', '200', _('Maximum rows on each traffic detail total table. Sorted by recent activity; default 200, allowed 1-1000. This is a display limit, not the fact-store capacity.'), true ],
 	[ 'main', 'detail_max', '32', _('Maximum rows in each popup sub-table of the traffic detail page. Default 32, allowed 1-1000; the popup still reports the total number of matching rows.'), true ],
-	[ 'main', 'fact_cap', '4096', _('Fact-store capacity: how many recent flow relationships are retained for popup history and device-page domain-library app rows. Default 4096, allowed 256-65536. This is separate from the display limits above.'), true ],
+	[ 'main', 'fact_cap', '4096', _('Upper limit of historical flow relationships aggregated in memory (range 256-65536). The snapshot file facts.jsonl still exports at most the most recent 4096 entries; entries older than that are queried from the engine on demand, so the snapshot file does not grow without bound.'), true ],
 	[ 'main', 'memory_max', '0', _('Soft RSS ceiling in MB; 0 = off. When exceeded, the engine drops reclaimable GeoIP file-page cache and idle reassembly blocks, and uses the budget to size the automatic flow table (1/8 of budget within 16384-262144). It does not drop active flows or rules; if the live working set itself is above the ceiling, the process may still exceed it and logs a warning.'), true ],
 	[ 'main', 'report', '5', _('How often the engine updates its statistics, in seconds. Default 5. The pages show whatever was written last, so a larger value makes the numbers lag behind; a smaller value is more current but costs more CPU.'), true ],
 ];
@@ -467,7 +467,7 @@ return view.extend({
 					: it[1] === 'idle' ? _('Flow Idle Timeout (seconds)')
 					: it[1] === 'total_max' ? _('Traffic Detail Total Rows')
 					: it[1] === 'detail_max' ? _('Popup Detail Rows')
-					: it[1] === 'fact_cap' ? _('Fact Set Capacity')
+					: it[1] === 'fact_cap' ? _('Historical Detail Retention Limit')
 					: it[1] === 'memory_max' ? _('Memory Limit (MB)')
 					: it[1] === 'report' ? _('Statistics Update Interval (seconds)')
 					: it[1] === 'output' ? _('Status Snapshot Directory')
