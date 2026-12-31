@@ -85,7 +85,7 @@ appdpi version
 
 ## 事实明细查询
 
-在线抓包且启用周期报告（`--report > 0`）时，引擎在 `--out` 同目录监听本地 Unix 域套接字 `ctl.sock`（权限 `0600`，退出时清理）。`facts.jsonl` 只导出最近 4096 条热明细；完整事实集通过 `facts query` 按需查询：
+在线抓包且启用周期报告（`--report > 0`）时，引擎在 `--out` 同目录监听本地 Unix 域套接字 `ctl.sock`（权限 `0600`，退出时清理）。事实集只保留在引擎内存，明细统一通过 `facts query` 按需查询：
 
 ```sh
 appdpi facts query --output /var/run/appdpi/status.json \

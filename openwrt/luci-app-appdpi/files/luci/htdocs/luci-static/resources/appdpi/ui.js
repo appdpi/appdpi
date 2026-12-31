@@ -177,7 +177,6 @@ function paths() {
 			status: dir + '/status.json',
 			devices: dir + '/devices.json',
 			ips: dir + '/ips.json',
-			facts: dir + '/facts.jsonl',
 			persist: persist,
 			series: get('persist', 'series_dir', persist + '/series'),
 			traffic: get('persist', 'traffic_dir', persist + '/traffic'),
@@ -315,60 +314,15 @@ function loadSnapshot(fsmod) {
 
 /* ---------- 事实集：流量详情弹窗 ---------- */
 
-/* 事实集是最近流关系的运行期镜像（facts.jsonl），与 status 同一拍写出。
- * 弹窗打开时按需读取、缓存在同一状态快照下；不把所有明细塞进 status。 */
-let factsCache = { seq: null, fileSeq: null, rows: null };
+/* 事实集是最近流关系的运行期镜像，只存在于引擎内存；明细查询统一经
+ * ctl.sock 按需获取，不在页面里读取或缓存整份事实快照。 */
 
-function factsSeq(doc) {
-	const m = doc && doc.meta;
-	return (m && m.seq != null) ? String(m.seq) : null;
-}
+/* ---------- 事实查询：关系明细统一按需查询 ---------- */
 
-function loadFacts(doc) {
-	const seq = factsSeq(doc);
-	/* 有些状态文档把事实集直接内嵌在 doc 里（traffic_facts，旧字段名
-	 * facts 也认），与 facts.jsonl 的行同构。有就不必再读文件。 */
-	const inline = doc && (Array.isArray(doc.traffic_facts) ? doc.traffic_facts
-		: Array.isArray(doc.facts) ? doc.facts : null);
-	if (inline)
-		return Promise.resolve(inline);
-	if (factsCache.rows && factsCache.seq === seq)
-		return Promise.resolve(factsCache.rows);
-	return paths().then(function(p) {
-		return fetchDoc(p.facts, { timeout: 15000 });
-	}).then(function(r) {
-		if (!r || !r.ok)
-			return null;
-		const rows = [];
-		let fileSeq = null;
-		String(r.text || '').split(/\r?\n/).forEach(function(line) {
-			const t = line.trim();
-			if (!t)
-				return;
-			try {
-				const o = JSON.parse(t);
-				/* 第一行是元信息。facts 与 status 由同一采集循环先后写出，
-				 * 页面刷新与弹窗打开之间可能正好跨过一拍；此时取较新的
-				 * facts，不能用旧的窗口明细兜底而出现两套数据。 */
-				if (o && o.flow_id == null && o.seq != null)
-					fileSeq = String(o.seq);
-				else if (o && o.dev != null && o.peer != null && o.flow_id != null)
-					rows.push(o);
-			} catch (e) {
-				/* 坏行不拖垮整个弹窗；下一条正常行仍可显示 */
-			}
-		});
-		factsCache = { seq: seq, fileSeq: fileSeq, rows: rows };
-		return rows;
-	}, function() { return null; });
-}
-
-/* ---------- 事实查询：补 facts.jsonl 封顶之外的历史 ---------- */
-
-/* facts.jsonl 只导出最近 4096 条；更早的关系只存在于引擎内存，经
- * ctl.sock 由 appdpi facts query 返回。命令失败、旧引擎没有子命令或
- * 查询服务没开时，严格查询返回 null（与"查到 0 条"的 [] 区分）；
- * 调用方据此决定是否退回快照文件，不能把弹窗卡住或报错。 */
+/* 关系明细只存在于引擎内存，经 ctl.sock 由 appdpi facts query 返回。
+ * 命令失败、旧引擎没有子命令或查询服务没开时，严格查询返回 null
+ * （与"查到 0 条"的 [] 区分）；调用方据此显示明细不可用，不能把弹窗
+ * 卡住或报错，也不再退回任何快照文件。 */
 const COLD_FACT_LIMIT = 512;
 
 function buildFactsQueryArgv(filter, statusPath) {
@@ -407,7 +361,7 @@ function parseFactJsonl(text) {
 			const o = JSON.parse(t);
 			if (!o || typeof o !== 'object' || Array.isArray(o))
 				return;
-			/* 与 facts.jsonl 一样把元信息行排除在外；查询服务只回记录行 */
+			/* 查询服务只回记录行，元信息行防御性排除 */
 			if (o.flow_id == null && o.seq != null)
 				return;
 			rows.push(o);
@@ -628,26 +582,17 @@ function factColdDoc(doc, rows) {
 	return cold;
 }
 
-/* 弹窗事实加载：优先向引擎查完整事实集（补齐 facts.jsonl 之外的记录），
- * 只有 ctl.sock 不可用时才退回快照文件。严格查询返回 null 才代表不可用，
- * 空数组是正常的"没有命中"。 */
-function loadModalFactsFromSnapshot(doc, matchFn) {
-	return loadFacts(doc).then(function(rows) {
-		if (!rows)
-			return { unavailable: true };
-		return { rows: rows, list: rows.filter(matchFn), doc: doc };
-	});
-}
-
+/* 弹窗事实加载：一律向引擎查完整事实集。严格查询返回 null 才代表
+ * 不可用，空数组是正常的"没有命中"；不可用时直接返回 unavailable，
+ * 不退回任何快照文件。 */
 function loadModalFacts(doc, filter, matchFn) {
 	filter = filter || {};
 	matchFn = matchFn || function() { return true; };
 	return queryFactsStrict(filter).then(function(rows) {
-		if (rows != null) {
-			const list = rows.filter(matchFn);
-			return { rows: rows, list: list, doc: factColdDoc(doc, rows) };
-		}
-		return loadModalFactsFromSnapshot(doc, matchFn);
+		if (rows == null)
+			return { unavailable: true };
+		const list = rows.filter(matchFn);
+		return { rows: rows, list: list, doc: factColdDoc(doc, rows) };
 	});
 }
 
@@ -770,7 +715,7 @@ function trafficAppDetailModal(doc, appId, urlName, opts) {
 			queryFactsStrict({ url: urlName, limit: limit })
 		]).then(function(parts) {
 			if (parts[0] == null && parts[1] == null)
-				return loadModalFactsFromSnapshot(doc, match);
+				return { unavailable: true };
 			const seen = {};
 			const rows = [];
 			parts.forEach(function(part) {
@@ -4298,7 +4243,6 @@ return baseclass.extend({
 	onlineDevices: onlineDevices,
 	ioText: ioText,
 	famBytes: famBytes,
-	loadFacts: loadFacts,
 	buildFactsQueryArgv: buildFactsQueryArgv,
 	factQueryLimit: factQueryLimit,
 	queryFactsStrict: queryFactsStrict,

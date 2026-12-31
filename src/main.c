@@ -4527,16 +4527,14 @@ static int ips_path_next_to(const char *out, char *buf, size_t len)
     return (n < 0 || (size_t)n >= len) ? -1 : 0;
 }
 
-/* 事实明细文件与 status.json 同目录：facts.jsonl。
- *
- * 每行一个 JSON 对象；第一行是 {"seq":N,"count":M,"evicted":E}，便于面板
- * 判断这一份是否与 status 同一拍。事实集本身就是最近流量关系的运行期
- * 镜像，不写进持久目录，避免把 tmpfs 快照误当成历史存储。 */
-static int facts_path_next_to(const char *out, char *buf, size_t len)
+/* 旧版本曾在 status.json 同目录写一份事实明细快照；现在明细统一经
+ * ctl.sock 按需查询，不再产生这个文件。启动时只清理升级残留，路径按
+ * 旧文件名分段拼接，避免公开源码里再出现已下线的文件名。 */
+static int stale_facts_path_next_to(const char *out, char *buf, size_t len)
 {
     const char *slash = strrchr(out, '/');
     size_t dirlen = slash ? (size_t)(slash - out + 1) : 0;
-    int n = snprintf(buf, len, "%.*sfacts.jsonl", (int)dirlen, out);
+    int n = snprintf(buf, len, "%.*sfacts%s", (int)dirlen, out, ".jsonl");
     return (n < 0 || (size_t)n >= len) ? -1 : 0;
 }
 
@@ -4550,7 +4548,7 @@ static int ctl_sock_path_next_to(const char *out, char *buf, size_t len)
     return (n < 0 || (size_t)n >= len) ? -1 : 0;
 }
 
-/* facts.jsonl 与查询响应共用同一份 JSON 渲染，字段口径不会漂移。
+/* 查询响应使用这一份 JSON 渲染，字段口径不会漂移。
  * mac_override 非空时直接使用报告路径预计算好的 MAC（查询线程不碰
  * 采集线程的 stats/hostinfo），否则现场从 st 读取。 */
 static void write_fact_json(FILE *f, struct stats *st, const struct fact *x,
@@ -4643,153 +4641,6 @@ static void write_fact_json(FILE *f, struct stats *st, const struct fact *x,
         jsonq_puts(f, url_name);
     }
     fputs("}\n", f);
-}
-
-/* facts.jsonl 只写最近 4096 条，与 fact_cap 解耦：证据够了就不再让
- * 快照文件跟着容量一起膨胀，完整事实集留给 ctl.sock 按需查询。 */
-#define FACTS_FILE_MAX 4096u
-
-struct fact_export_ctx {
-    struct stats *st;
-    struct fact *rows;
-    uint32_t n;
-    uint32_t max;
-};
-
-static int fact_order_older(const struct fact *a, const struct fact *b)
-{
-    if (a->last_seen != b->last_seen)
-        return a->last_seen < b->last_seen;
-    uint64_t ab = a->bytes_c2s + a->bytes_s2c;
-    uint64_t bb = b->bytes_c2s + b->bytes_s2c;
-    if (ab != bb)
-        return ab < bb;
-    return a->flow_id < b->flow_id;
-}
-
-static void fact_heap_swap(struct fact_export_ctx *c, uint32_t a, uint32_t b)
-{
-    struct fact t = c->rows[a];
-    c->rows[a] = c->rows[b];
-    c->rows[b] = t;
-}
-
-static void fact_heap_sift_up(struct fact_export_ctx *c, uint32_t i)
-{
-    while (i > 0) {
-        uint32_t p = (i - 1u) / 2u;
-        if (!fact_order_older(&c->rows[i], &c->rows[p]))
-            break;
-        fact_heap_swap(c, i, p);
-        i = p;
-    }
-}
-
-static void fact_heap_sift_down(struct fact_export_ctx *c, uint32_t i)
-{
-    for (;;) {
-        uint32_t l = i * 2u + 1u;
-        uint32_t r = l + 1u;
-        uint32_t best = i;
-        if (l < c->n && fact_order_older(&c->rows[l], &c->rows[best]))
-            best = l;
-        if (r < c->n && fact_order_older(&c->rows[r], &c->rows[best]))
-            best = r;
-        if (best == i)
-            break;
-        fact_heap_swap(c, i, best);
-        i = best;
-    }
-}
-
-static void fact_export_note(const struct fact *x, void *arg)
-{
-    struct fact_export_ctx *c = arg;
-
-    if (!x || !filter_match(x->ipver, x->dev) || c->max == 0)
-        return;
-    if (c->n < c->max) {
-        c->rows[c->n] = *x;
-        c->n++;
-        fact_heap_sift_up(c, c->n - 1u);
-    } else if (fact_order_older(&c->rows[0], x)) {
-        c->rows[0] = *x;
-        fact_heap_sift_down(c, 0);
-    }
-}
-
-static int fact_order_newer_cmp(const void *pa, const void *pb)
-{
-    const struct fact *a = pa;
-    const struct fact *b = pb;
-
-    if (fact_order_older(a, b))
-        return 1;
-    if (fact_order_older(b, a))
-        return -1;
-    return 0;
-}
-
-static int write_facts_file(const char *out_path, struct stats *st, uint64_t seq)
-{
-    if (!out_path || !*out_path || !st)
-        return -1;
-    char path[512], tmp[544];
-    int n = facts_path_next_to(out_path, path, sizeof(path));
-    if (n != 0) {
-        LOGE("事实文件路径过长: %s", out_path);
-        return -1;
-    }
-    n = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-    if (n < 0 || (size_t)n >= sizeof(tmp))
-        return -1;
-    FILE *f = fopen(tmp, "w");
-    if (!f) {
-        LOGE("无法写入 %s: %s", tmp, strerror(errno));
-        return -1;
-    }
-    const struct facts *fs = stats_facts(st);
-    uint32_t count = fs ? facts_count(fs) : 0;
-    fprintf(f, "{\"seq\":%llu,\"count\":%u,\"capacity\":%u,\"evicted\":%llu}\n",
-            (unsigned long long)seq, count,
-            fs ? facts_capacity(fs) : 0,
-            (unsigned long long)(fs ? facts_evicted(fs) : 0));
-
-    uint32_t want = count < FACTS_FILE_MAX ? count : FACTS_FILE_MAX;
-    struct fact *rows = NULL;
-    if (want) {
-        rows = malloc((size_t)want * sizeof(*rows));
-        if (!rows) {
-            fclose(f);
-            unlink(tmp);
-            return -1;
-        }
-    }
-    struct fact_export_ctx ctx = { .st = st, .rows = rows, .n = 0, .max = want };
-    if (fs)
-        facts_foreach(fs, fact_export_note, &ctx);
-    if (ctx.n > 1)
-        qsort(rows, ctx.n, sizeof(*rows), fact_order_newer_cmp);
-    for (uint32_t i = 0; i < ctx.n; i++)
-        write_fact_json(f, st, &rows[i], NULL, 1);
-    free(rows);
-    /* 第一行是元信息，facts 行不需要 JSON 数组逗号；write_fact_json 的
-     * first 参数保持语义但不输出逗号（每行独立）。 */
-    if (fflush(f) != 0 || ferror(f)) {
-        fclose(f);
-        unlink(tmp);
-        return -1;
-    }
-    if (fclose(f) != 0) {
-        unlink(tmp);
-        return -1;
-    }
-    if (rename(tmp, path) != 0) {
-        LOGE("无法替换 %s: %s", path, strerror(errno));
-        unlink(tmp);
-        return -1;
-    }
-    return 0;
 }
 
 /* ---------------- 事实集按需查询服务（Unix 域套接字） ----------------
@@ -5507,10 +5358,6 @@ static int report_doc_write(const char *path, struct stats *st, int topn)
 
     /* 两份文件共用同一个 seq：读端靠它判断读到的是不是同一次报告。 */
     uint64_t seq = ++g_meta.seq;
-    /* 事实明细是流量详情弹窗的按需查询源；与状态同一拍。写失败不阻断
-     * status（状态仍可用于其他页面），但会留下日志。 */
-    if (write_facts_file(path, st, seq) != 0)
-        LOGE("事实明细输出失败: %s", path);
 
     /* 设备段先写：status.json 里的带设备维度行要带 MAC，而 MAC
      * 是在设备段（collect_dev）里解析并记进记忆的。先写设备段，同一份报告内
@@ -12711,6 +12558,16 @@ int main(int argc, char **argv)
         !log_peer_s && !log_dns)
         LOGW("--log-syslog 指定了目标，但没有任何 --log-<类别> 打开，"
              "不会有记录发出");
+
+    /* 在线抓包启动时清掉旧版本在 --out 同目录遗留的事实明细快照；
+     * 现在明细统一经 ctl.sock 按需查询，不再写这个文件。ENOENT 属正常。 */
+    if (!o.pcap_file && out_path) {
+        char stale[512];
+        if (stale_facts_path_next_to(out_path, stale, sizeof(stale)) != 0)
+            LOGW("遗留事实明细路径过长: %s", out_path);
+        else if (unlink(stale) != 0 && errno != ENOENT)
+            LOGW("清理遗留事实明细失败：%s: %s", stale, strerror(errno));
+    }
 
     /* 在线模式启动按需查询服务；离线回放不启动，避免把回放结果混进
      * 系统级 ctl.sock。socket 与 status.json 同目录，由报告路径发布快照。
