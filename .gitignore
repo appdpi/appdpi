@@ -3,6 +3,7 @@
 
 # 构建产物
 /appdpi
+/appdpi-lite
 *.o
 *.d
 !src/bpf/appdpi_tc.o

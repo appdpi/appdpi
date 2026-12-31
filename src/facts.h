@@ -9,6 +9,11 @@
  *
  * 容量满时按应用公平淘汰：优先淘汰已结算条数多于 2 的应用里最旧的记录，
  * 让 DNS/PCDN 之类的高频短流只淘汰自己的冗余历史，不把古早应用整体挤掉。
+ *
+ * 另可设置单应用保留上限（由 --detail-max 驱动）：某个应用已结算关系数
+ * 达到上限时，插入新关系前先淘汰同应用最旧的一条，不挤占其他应用名额；
+ * app_id == 0（域名库补判与未分类流量）放宽为四倍上限，且不超过事实集
+ * 全局容量。全局容量仍是整机内存安全天花板和公平淘汰兜底。
  */
 #ifndef APPDFI_FACTS_H
 #define APPDFI_FACTS_H
@@ -49,6 +54,12 @@ struct flow;
 /* 默认容量必须在 stats_new 之前设置；ctl 的影子表也按这个默认值创建。 */
 void facts_set_default_cap(uint32_t cap);
 uint32_t facts_default_cap(void);
+
+/* 单应用保留上限：0 = 不限（默认）；正数时，单个应用已结算关系数达到
+ * 上限后，新增关系前先淘汰同应用最旧的一条。app_id == 0 的上限放宽为
+ * 四倍且不超过事实集容量。须在写入前设置。 */
+void facts_set_per_app_cap(uint32_t cap);
+uint32_t facts_per_app_cap(void);
 
 struct facts *facts_new(uint32_t cap);
 void facts_free(struct facts *fs);

@@ -63,6 +63,19 @@ function parseLines(raw) {
 	return out;
 }
 
+/* lite 版没有策略与执行层，状态文档里会带 meta.lite:true。 */
+function isLiteDoc(doc) {
+	return Boolean(doc && doc.meta && doc.meta.lite);
+}
+
+/* lite 版没有策略，地理条件告警也就不会出现。 */
+function healthBanners(doc) {
+	const list = aui.health(doc);
+	if (!isLiteDoc(doc))
+		return aui.banners(list);
+	return aui.banners(list.filter(function (b) { return b.kind !== 'geo'; }));
+}
+
 
 
 function cell(content, cls) {
@@ -115,9 +128,14 @@ return view.extend({
 			const factsP = needFacts
 				? aui.loadFacts(doc).catch(function() { return null; })
 				: Promise.resolve(null);
+			/* lite 版没有策略与通道，也不装对应页面；不读这两份文件，
+			 * 免得 ACL 精简后出现无意义的权限拒绝。 */
+			const lite = isLiteDoc(doc);
 			return Promise.all([
-				aui.readText(dir + '/policy.jsonl', { fs: fs }),
-				aui.readText(dir + '/channels.jsonl', { fs: fs }),
+				lite ? Promise.resolve(null)
+				     : aui.readText(dir + '/policy.jsonl', { fs: fs }),
+				lite ? Promise.resolve(null)
+				     : aui.readText(dir + '/channels.jsonl', { fs: fs }),
 				factsP
 			]).then(function (x) {
 			uci.unload('appdpi');
@@ -456,19 +474,22 @@ return view.extend({
 			}
 		};
 
+		const lite = isLiteDoc(doc);
+		const heads = [
+			E('th', { 'class': 'th' }, [ _('Peer') ]),
+			E('th', { 'class': 'th' }, [ _('Protocol') ]),
+			E('th', { 'class': 'th' }, [ _('Port') ]),
+			E('th', { 'class': 'th' }, [ _('Application') ]),
+			E('th', { 'class': 'th' }, [ _('Domain') ]),
+			E('th', { 'class': 'th' }, [ _('Location') ]),
+			E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+			E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
+			E('th', { 'class': 'th' }, [ _('Duration') ])
+		];
+		if (!lite)
+			heads.push(E('th', { 'class': 'th' }, [ _('Rule action') ]));
 		const tbl = E('table', { 'class': 'table' }, [
-			E('tr', { 'class': 'tr table-titles' }, [
-				E('th', { 'class': 'th' }, [ _('Peer') ]),
-				E('th', { 'class': 'th' }, [ _('Protocol') ]),
-				E('th', { 'class': 'th' }, [ _('Port') ]),
-				E('th', { 'class': 'th' }, [ _('Application') ]),
-				E('th', { 'class': 'th' }, [ _('Domain') ]),
-				E('th', { 'class': 'th' }, [ _('Location') ]),
-				E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
-				E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
-				E('th', { 'class': 'th' }, [ _('Duration') ]),
-				E('th', { 'class': 'th' }, [ _('Rule action') ])
-			])
+			E('tr', { 'class': 'tr table-titles' }, heads)
 		]);
 
 		/* 断开一条连接：删 conntrack 表项。这是破坏性操作，先确认——

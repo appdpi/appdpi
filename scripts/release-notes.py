@@ -16,9 +16,14 @@ from pathlib import Path
 
 MIB = 1024 * 1024
 
+# 精简监控版与完整版互斥，不参与「完整版单台设备」的合计。
+LITE_PACKAGES = ("appdpi-lite", "luci-app-appdpi-lite")
+CORE_PACKAGES = ("appdpi", "appdpi-lite")
+
 # 顺序即 Release 说明里的表格顺序。
 PACKAGES = [
     ("appdpi", "核心引擎，负责应用识别、流量统计、限速与策略执行，并包含命令行、服务脚本和默认配置", "必需"),
+    ("appdpi-lite", "精简监控版核心引擎，只做应用识别、流量统计与日志外发，不含限速与阻断，不依赖内核模块", "可选，与 `appdpi` 互斥"),
     ("appdpi-rulepack", "内置应用识别规则库，安装到 `/etc/appdpi/appdpi.rulepack`；缺失时引擎无法正常启动", "必需，`appdpi` 会自动依赖安装"),
     ("appdpi-urlpack", "可选域名库；当规则库无法判定应用时，按主域名补充归属", "可选"),
     ("appdpi-cdn", "可选 CDN 服务商库，用于给域名标注所属 CDN", "可选"),
@@ -28,6 +33,7 @@ PACKAGES = [
     ("appdpi-geoip-qqwry", "IPv4 地理位置库（纯真格式），国内地址比 ip2region 更细", "可选"),
     ("appdpi-geoip-zxipv6wry", "IPv6 地理位置库（ZX 格式），IPv6 地理位置主要靠它", "可选"),
     ("luci-app-appdpi", "appdpi 的 LuCI 只读面板，提供流量、应用、域名、设备、策略、日志等页面", "可选，需要 LuCI"),
+    ("luci-app-appdpi-lite", "appdpi-lite 的精简监控面板，保留概况、设备、流量详情、历史趋势、规则库、日志外发与设置页面", "可选，与 `luci-app-appdpi` 互斥，需要 LuCI"),
     ("luci-i18n-appdpi-zh-cn", "控制面板的简体中文翻译；主包默认英文，安装后才显示中文", "可选"),
 ]
 GEO_PACKAGES = [
@@ -122,10 +128,10 @@ def discover(dist: Path) -> list[Package]:
     return packages
 
 
-def choose_reference(packages: list[Package]) -> Package:
-    cores = [p for p in packages if p.name == "appdpi"]
+def choose_reference(packages: list[Package], name: str = "appdpi") -> Package:
+    cores = [p for p in packages if p.name == name]
     if not cores:
-        raise SystemExit("Release 产物里没有 appdpi 核心包")
+        raise SystemExit(f"Release 产物里没有 {name} 核心包")
 
     # 用户约定：多平台 release 以 x86 核心包为单台设备的统计基准。
     x86 = [p for p in cores if p.arch == "x86_64"]
@@ -147,17 +153,57 @@ def pick_common(packages: list[Package], ref: Package, name: str) -> Package | N
     return min(matches, key=lambda p: str(p.path))
 
 
+def download_url(repo: str, tag: str, filename: str) -> str:
+    return f"https://github.com/{repo}/releases/download/{tag}/{filename}"
+
+
+def format_links(
+    packages: list[Package], name: str, tag: str, repo: str
+) -> str:
+    """按 apk / ipk 的固定顺序生成下载链接，只列实际存在的格式。"""
+    links: list[str] = []
+    for fmt in ("apk", "ipk"):
+        matches = [p for p in packages if p.name == name and p.fmt == fmt]
+        if not matches:
+            continue
+        matches.sort(key=lambda p: (p.arch not in ("noarch", "all"), str(p.path)))
+        pkg = matches[0]
+        links.append(f"[{fmt}]({download_url(repo, tag, pkg.path.name)})")
+    return " / ".join(links) if links else "—"
+
+
+def arch_links(
+    packages: list[Package], name: str, arch: str, tag: str, repo: str
+) -> str:
+    """列出指定包在指定 CPU 架构下的 apk / ipk 下载链接。"""
+    links: list[str] = []
+    for fmt in ("apk", "ipk"):
+        matches = [
+            p for p in packages
+            if p.name == name and p.arch == arch and p.fmt == fmt
+        ]
+        if not matches:
+            continue
+        pkg = min(matches, key=lambda p: str(p.path))
+        links.append(f"[{fmt}]({download_url(repo, tag, pkg.path.name)})")
+    return " / ".join(links) if links else "—"
+
+
 def mib(size: int, digits: int = 2) -> str:
     return f"{size / MIB:.{digits}f} MiB"
 
 
-def build_body(packages: list[Package]) -> str:
-    ref = choose_reference(packages)
+def build_body(packages: list[Package], tag: str, repo: str) -> str:
+    ref = choose_reference(packages, "appdpi")
+    lite_ref = choose_reference(packages, "appdpi-lite")
     selected: dict[str, Package] = {}
 
     for name, _, _ in PACKAGES:
         if name == "appdpi":
             selected[name] = ref
+            continue
+        if name == "appdpi-lite":
+            selected[name] = lite_ref
             continue
         pkg = pick_common(packages, ref, name)
         if pkg is not None:
@@ -167,7 +213,15 @@ def build_body(packages: list[Package]) -> str:
     if missing:
         raise SystemExit("Release 缺少统计所需软件包：" + ", ".join(missing))
 
-    total = sum(selected[name].installed_size for name, _, _ in PACKAGES)
+    full_names = [name for name, _, _ in PACKAGES if name not in LITE_PACKAGES]
+    total = sum(selected[name].installed_size for name in full_names)
+    lite_pair = sum(selected[name].installed_size for name in LITE_PACKAGES)
+    lite_total = (
+        total
+        - selected["appdpi"].installed_size
+        - selected["luci-app-appdpi"].installed_size
+        + lite_pair
+    )
     geo_total = sum(selected[name].installed_size for name in GEO_PACKAGES)
     geo_minimal = sum(
         selected[name].installed_size for name in MINIMAL_GEO_PACKAGES
@@ -177,15 +231,57 @@ def build_body(packages: list[Package]) -> str:
     lines = [
         "## 软件包说明",
         "",
-        "| 软件包 | 作用 | 是否必需 | 安装后占用（约） |",
-        "|---|---|---|---:|",
+        "| 软件包 | 下载 | 作用 | 是否必需 | 安装后占用（约） |",
+        "|---|---|---|---|---:|",
     ]
     for name, description, required in PACKAGES:
-        size = mib(selected[name].installed_size)
-        lines.append(f"| `{name}` | {description} | {required} | {size} |")
+        if name in CORE_PACKAGES:
+            download = "见下方按 CPU 架构下载表"
+        else:
+            download = format_links(packages, name, tag, repo)
+        lines.append(
+            f"| `{name}` | {download} | {description} | {required} | "
+            f"{mib(selected[name].installed_size)} |"
+        )
     lines.append(
-        f"| **合计** | **全部 {len(PACKAGES)} 个软件包** | | **约 {mib(total, 1)}** |"
+        f"| **合计** | — | **完整版单台设备（{len(full_names)} 个软件包）** | | "
+        f"**约 {mib(total, 1)}** |"
     )
+
+    lines += [
+        "",
+        (
+            "> 精简监控版：将 `appdpi` 与 `luci-app-appdpi` 替换为 "
+            "`appdpi-lite` 与 `luci-app-appdpi-lite`；这两个包合计约 "
+            f"**{mib(lite_pair, 1)}**，对应整机合计约 **{mib(lite_total, 1)}**。"
+            "精简版零内核模块依赖，不需要 `tc-full`、`kmod-sched-core`、"
+            "`kmod-sched-bpf`。"
+        ),
+    ]
+
+    archs = sorted(
+        {
+            p.arch
+            for p in packages
+            if p.name in CORE_PACKAGES and p.arch not in ("all", "noarch")
+        },
+        key=lambda arch: (arch != "x86_64", arch),
+    )
+    lines += [
+        "",
+        "## 核心引擎按 CPU 架构下载",
+        "",
+        "| CPU 平台 | appdpi | appdpi-lite |",
+        "|---|---|---|",
+    ]
+    if archs:
+        for arch in archs:
+            lines.append(
+                f"| `{arch}` | {arch_links(packages, 'appdpi', arch, tag, repo)} | "
+                f"{arch_links(packages, 'appdpi-lite', arch, tag, repo)} |"
+            )
+    else:
+        lines.append("| — | — | — |")
 
     lines.append("")
     if ref.arch == "x86_64":
@@ -210,7 +306,7 @@ def build_body(packages: list[Package]) -> str:
         "- 注意：空间紧张只是少装地理位置库，`appdpi`、`appdpi-rulepack` 以及你需要的面板包仍需正常安装。",
         "",
         (
-            f"全部 {len(PACKAGES)} 个软件包安装后约占用 **{mib(total, 1)}**（按安装后文件大小合计，"
+            f"完整版单台设备全部 {len(full_names)} 个软件包安装后约占用 **{mib(total, 1)}**（按安装后文件大小合计，"
             "不含 libpcap、zlib、tc 等系统依赖，也不含文件系统开销）。"
             "实际下载的 `.ipk` / `.apk` 包体积会小于安装后占用空间。"
         ),
@@ -227,10 +323,12 @@ def build_body(packages: list[Package]) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dist", type=Path, default=Path("release-dist"))
+    parser.add_argument("--tag", required=True, help="Release Tag，例如 appdpi_2026.12.31-r99")
+    parser.add_argument("--repo", default="appdpi/appdpi", help="GitHub 仓库，格式 owner/repo")
     parser.add_argument("--out", type=Path, default=Path("release-notes.md"))
     args = parser.parse_args()
 
-    body = build_body(discover(args.dist))
+    body = build_body(discover(args.dist), args.tag, args.repo)
     args.out.write_text(body, encoding="utf-8")
     print(body)
 

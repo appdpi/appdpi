@@ -175,6 +175,19 @@ function truncatedHint(total, lim) {
 	return E('span', { 'class': 'appdpi-hint' }, text);
 }
 
+/* lite 版没有执行层与控制面，状态文档里会带 meta.lite:true。 */
+function isLiteDoc(doc) {
+	return Boolean(doc && doc.meta && doc.meta.lite);
+}
+
+/* lite 版没有策略，也就不会出现「策略用了地理条件却没加载库」的提示。 */
+function healthBanners(doc) {
+	const list = aui.health(doc);
+	if (!isLiteDoc(doc))
+		return aui.banners(list);
+	return aui.banners(list.filter(function (b) { return b.kind !== 'geo'; }));
+}
+
 /* 执行层状态：阻断与限速实际走通了哪条路。
  *
  * mark_mode 由引擎判定（src/main.c 的 doc_meta）：bpf 表示 eBPF 分类器能把
@@ -336,22 +349,26 @@ return view.extend({
 		add(_('Resident Memory'), meta.mem_rss_kb
 			? aui.fmtBytes(meta.mem_rss_kb * 1024) : '');
 		add(_('Capture Interface'), meta.iface || '');
-		/* 执行层：阻断与限速到底走通了哪条路。mark_mode 是引擎自己判定的
-		 * 实际打标路径（bpf / nft / none），bpf_attached 说明 eBPF 程序有没有
-		 * 真的挂上。两者要一起看：mark_mode=bpf 但没挂上，等于什么都没做。
-		 * 这一项在面板别处都没有，而它恰恰决定阻断与限速是否生效。 */
-		add(_('Enforcement'), enforcementText(meta));
-		/* 子键判定与上行打标是一对：都是 eBPF 里"可能静默缺失"的子能力，
-		 * 与 Enforcement 同一类，而 Enforcement 只回答打标走的是哪条路。
-		 * 两项**成对出现、成对省略**：只加一项会把两列从 6/6 排成 6/5
-		 * （用户明确说过"加一个不整齐不如不加"）。老引擎没有 bpf_subkeys
-		 * 字段，两项都不画，仍是 5/5；nft/none 模式下画"子键判定：降级"
-		 * 会让人以为 eBPF 在用而子键坏了，所以也只跟 bpf 模式一起出。 */
-		if (meta.mark_mode === 'bpf' && meta.bpf_subkeys !== undefined &&
-		    meta.bpf_up_attached !== undefined) {
-			add(_('Upstream Marking'), upstreamMarkingText(meta));
-			add(_('Subkey Gating'), Number(meta.bpf_subkeys)
-				? _('Enabled') : _('Degraded'));
+		/* 执行层只存在于完整版：lite 版不加载 eBPF/nft/tc，也不显示
+		 * 打标状态、子键判定与上行挂载情况。 */
+		if (!isLiteDoc(doc)) {
+			/* 执行层：阻断与限速到底走通了哪条路。mark_mode 是引擎自己判定的
+			 * 实际打标路径（bpf / nft / none），bpf_attached 说明 eBPF 程序有没有
+			 * 真的挂上。两者要一起看：mark_mode=bpf 但没挂上，等于什么都没做。
+			 * 这一项在面板别处都没有，而它恰恰决定阻断与限速是否生效。 */
+			add(_('Enforcement'), enforcementText(meta));
+			/* 子键判定与上行打标是一对：都是 eBPF 里"可能静默缺失"的子能力，
+			 * 与 Enforcement 同一类，而 Enforcement 只回答打标走的是哪条路。
+			 * 两项**成对出现、成对省略**：只加一项会把两列从 6/6 排成 6/5
+			 * （用户明确说过"加一个不整齐不如不加"）。老引擎没有 bpf_subkeys
+			 * 字段，两项都不画，仍是 5/5；nft/none 模式下画"子键判定：降级"
+			 * 会让人以为 eBPF 在用而子键坏了，所以也只跟 bpf 模式一起出。 */
+			if (meta.mark_mode === 'bpf' && meta.bpf_subkeys !== undefined &&
+			    meta.bpf_up_attached !== undefined) {
+				add(_('Upstream Marking'), upstreamMarkingText(meta));
+				add(_('Subkey Gating'), Number(meta.bpf_subkeys)
+					? _('Enabled') : _('Degraded'));
+			}
 		}
 
 		/* 两列排布：10 项排成单列时右侧空一大片，而每项的值都很短。
@@ -651,7 +668,7 @@ return view.extend({
 
 			const doc = this.parse(data);
 			/* 健康横幅随每次刷新重画：服务停了要给提示，恢复后要自动消失 */
-			const bn = aui.banners(aui.health(doc));
+			const bn = healthBanners(doc);
 			if (bn)
 				root.appendChild(bn);
 			if (!doc) {

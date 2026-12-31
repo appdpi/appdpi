@@ -84,6 +84,8 @@ build_common() {
     # 生成；只清一次，不能清第二个包时把刚生成的 .lmo 一起删掉。
     # 依赖字段保留 +appdpi +luci-base，但 NO_DEPS=1 避免通用 runner 把
     # 每个平台的 appdpi 核心重新编一遍。
+    # luci-app-appdpi 与 luci-app-appdpi-lite 定义在同一目录的 Makefile 里，
+    # 编译目录目标会同时产出两个包；这里只列目录目标，避免为子包名构造不存在的目标。
     make package/appdpi/luci-app-appdpi/clean >/dev/null 2>&1 || true
     for p in luci-app-appdpi luci-i18n-appdpi-zh-cn; do
         echo "    $p"
@@ -94,11 +96,13 @@ build_common() {
 
 build_core() {
     echo "==> 编译核心包（目标平台 SDK）"
-    # 核心目标只编 appdpi；libpcap/zlib 显式预编译，NO_DEPS=1 防止把
+    # 核心目标编完整版与精简版；libpcap/zlib 显式预编译，NO_DEPS=1 防止把
     # appdpi-rulepack（通用包）和内核模块依赖再走一遍。
     make package/feeds/base/libpcap/compile -j"$(nproc)" || exit 1
     make package/feeds/base/zlib/compile -j"$(nproc)" || exit 1
     make package/appdpi/appdpi/clean >/dev/null 2>&1 || true
+    # appdpi 与 appdpi-lite 定义在同一目录的 Makefile 里，编译目录目标会
+    # 同时产出两个包，collect() 再把两者都收集走。
     make package/appdpi/appdpi/compile -j"$(nproc)" NO_DEPS=1 APPDFI_SRC_DIR="$SRC" \
         SOURCE=package/appdpi/appdpi || exit 1
 }
@@ -203,12 +207,15 @@ if [ "$MODE" = common ]; then
         -o -name 'appdpi-cdn*.ipk' -o -name 'appdpi-cdn*.apk' \
         -o -name 'appdpi-oui*.ipk' -o -name 'appdpi-oui*.apk' \
         -o -name 'appdpi-geoip-*.ipk' -o -name 'appdpi-geoip-*.apk' \
-        -o -name 'luci-app-appdpi*.ipk' -o -name 'luci-app-appdpi*.apk' \
+        -o -name 'luci-app-appdpi_*.ipk' -o -name 'luci-app-appdpi-*.apk' \
+        -o -name 'luci-app-appdpi-lite_*.ipk' -o -name 'luci-app-appdpi-lite-*.apk' \
         -o -name 'luci-i18n-appdpi*.ipk' -o -name 'luci-i18n-appdpi*.apk'
 elif [ "$MODE" = core ]; then
     # 24.10 (ipk) 与 25.12 (apk) 的核心包文件名不同：apk 用连字符，
     # 且版本号以数字开头；不要用 appdpi-* 以免把通用包也算进来。
-    collect -name 'appdpi_*.ipk' -o -name 'appdpi-[0-9]*.apk'
+    # 完整版与精简版都要收集，并保留各自的架构后缀。
+    collect -name 'appdpi_*.ipk' -o -name 'appdpi-lite_*.ipk' \
+        -o -name 'appdpi-[0-9]*.apk' -o -name 'appdpi-lite-[0-9]*.apk'
 else
     collect -name 'appdpi*.ipk' -o -name 'appdpi*.apk' \
         -o -name 'luci-app-appdpi*.ipk' -o -name 'luci-app-appdpi*.apk' \

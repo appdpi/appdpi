@@ -2494,8 +2494,8 @@ msgstr "条。"
 msgid "Maximum rows on each traffic detail total table. Sorted by recent activity; default 200, allowed 1-1000. This is a display limit, not the fact-store capacity."
 msgstr "流量详情每张总表最多显示多少行。按最近活动排序，默认 200，范围 1–1000。这只是显示上限，不是事实集容量。"
 
-msgid "Maximum rows in each popup sub-table of the traffic detail page. Default 32, allowed 1-1000; the popup still reports the total number of matching rows."
-msgstr "流量详情每个弹窗子表最多显示多少行。默认 32，范围 1–1000；弹窗仍会报告命中的总行数。"
+msgid "Maximum rows in each popup sub-table of the traffic detail page, and also the per-application retention limit in the in-memory fact store (oldest records of that application are evicted first). Default 32, allowed 1-1000."
+msgstr "流量详情各弹窗子表最多显示的行数，同时作为单个应用在内存事实集中的保留上限（超出时优先淘汰该应用最旧记录）。默认 32，允许 1-1000。"
 
 msgid "Upper limit of historical flow relationships aggregated in memory (range 256-65536). The snapshot file facts.jsonl still exports at most the most recent 4096 entries; entries older than that are queried from the engine on demand, so the snapshot file does not grow without bound."
 msgstr "内存中聚合保存的历史流关系上限（范围 256–65536），快照文件 facts.jsonl 仍封顶导出最近 4096 条，查看更早项目时按需向引擎查询，不会无限放大快照体积。"

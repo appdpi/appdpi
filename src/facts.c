@@ -45,6 +45,8 @@ struct facts {
 };
 
 static uint32_t g_default_cap = FACTS_DEFAULT_CAP;
+/* 单应用保留上限：0 = 不限。与显示上限分开设置，但由 --detail-max 驱动。 */
+static uint32_t g_per_app_cap;
 
 void facts_set_default_cap(uint32_t cap)
 {
@@ -58,6 +60,31 @@ void facts_set_default_cap(uint32_t cap)
 uint32_t facts_default_cap(void)
 {
     return g_default_cap;
+}
+
+void facts_set_per_app_cap(uint32_t cap)
+{
+    g_per_app_cap = cap;
+}
+
+uint32_t facts_per_app_cap(void)
+{
+    return g_per_app_cap;
+}
+
+/* 某个应用允许保留的已结算记录数；0 表示不限。app_id == 0 的流量来自
+ * 域名库补判与未分类，数量天然大，放宽到四倍但仍受全局容量约束。 */
+static uint32_t app_settled_limit(const struct facts *fs, uint16_t app)
+{
+    if (g_per_app_cap == 0)
+        return 0;
+    if (app != 0)
+        return g_per_app_cap;
+    uint64_t limit = (uint64_t)g_per_app_cap * 4u;
+
+    if (limit > fs->cap)
+        limit = fs->cap;
+    return (uint32_t)limit;
 }
 
 static uint32_t fact_hash_id(uint64_t id)
@@ -543,6 +570,22 @@ static uint32_t node_alloc(struct facts *fs)
     return UINT32_MAX;
 }
 
+/* 单应用上限触发时，淘汰该应用 last_seen 最旧的已结算记录并释放槽位。
+ * 不碰其他应用的记录；调用方已确认该应用的已结算条数达到上限。 */
+static int node_evict_app_oldest(struct facts *fs, uint16_t app)
+{
+    for (uint32_t i = fs->tail; i != UINT32_MAX; i = fs->nodes[i].prev) {
+        struct fact_node *n = &fs->nodes[i];
+
+        if (n->f.active || n->f.app_id != app)
+            continue;
+        node_release(fs, i);
+        fs->evicted++;
+        return 0;
+    }
+    return -1;
+}
+
 /* 淘汰一条记录并复用它的槽。
  *
  * 从 LRU 尾部（最旧）向头部扫描：已结算且所属 app 的已结算条数 > 2 的
@@ -630,6 +673,15 @@ static int node_replace(struct facts *fs, uint32_t idx, const struct fact *f)
 static int node_insert(struct facts *fs, const struct fact *f)
 {
     uint32_t idx;
+
+    /* 已结算新关系先过单应用上限：达到上限就淘汰同应用最旧的一条，
+     * 不挤占其他应用名额；全局 cap 仍是整机内存安全天花板。 */
+    if (!f->active) {
+        uint32_t limit = app_settled_limit(fs, f->app_id);
+
+        if (limit && app_count_get(fs, f->app_id) >= limit)
+            (void)node_evict_app_oldest(fs, f->app_id);
+    }
     if (fs->n >= fs->cap)
         idx = node_evict_one(fs);
     else

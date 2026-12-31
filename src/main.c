@@ -148,6 +148,7 @@ static const char *g_logx_iface_name;
 #include "series.h"
 #include "stats.h"
 
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -214,6 +215,8 @@ static void usage(const char *prog)
             "  %s geoip --db <xdb> --info\n"
             "  %s facts query [--output <status.json>] [--app <id>]\n"
             "      [--domain <域名>] [--peer <IP>] [--dev <IP>] [--limit <N>]\n"
+            "      [--port <1..65535>] [--proto <0..255>] [--url <名称>]\n"
+            "      [--region <名称>] [--isp <名称>]\n"
             "  %s version\n"
             "\n其它子命令（不带参数即打印用法）:\n"
             "  policy    规则（add/list/rm/check/migrate）\n"
@@ -227,6 +230,8 @@ static void usage(const char *prog)
             "  custom    用户自定义应用（list/add/rm/show）\n"
             "  urlpack   域名库内容（list：按 name 归并的 JSON）\n"
             "\n选项:\n"
+            "  --config <路径>    从配置文件读取参数（每行 key = value，\n"
+            "                     命令行参数优先于配置文件；仅 capture 支持）\n"
             "  --rules <路径>     规则库 CSV（旧格式，可选）\n"
             "  --rulepack <路径>  appdpi-rulepack v3 规则库（推荐，可选）\n"
             "  --userpack <路径>  用户自定义应用包（可选，默认不加载）\n"
@@ -662,6 +667,233 @@ static int parse_args(int argc, char **argv, struct collector_opts *o,
     }
     (void)duration;
     return 0;
+}
+
+/* ---------------- --config 配置文件展开 ----------------
+ *
+ * parse_args 只认命令行，而且会把 argv[i] 指针直接存进 out_path /
+ * persist_path / g_series_dir_opt 等变量里。因此配置文件不能自己再写一套
+ * 赋值逻辑：把每个键展开成等价的命令行参数，拼在真实命令行前面交给
+ * parse_args 顺序解析即可。同一个键后出现的值覆盖前面的，命令行天然
+ * 优先于配置文件。展开出来的字符串必须活到进程退出（见 cfg_args_free）。
+ */
+
+/* 不带取值的布尔开关。配置文件里写 1/true/yes/on 或留空即产出
+ * --xxx；写 0/false/no/off 则跳过该项。 */
+static const char *const g_cfg_bool_opts[] = {
+    "--linklocal", "--medium-hookers", "--json",
+    "--url-status", "--no-ipmap", "--no-rate", "--no-policy",
+    NULL,
+};
+
+struct cfg_args {
+    char **v;
+    int n;
+    int cap;
+};
+
+static struct cfg_args g_cfg_merged;
+
+static int cfg_args_push(struct cfg_args *a, const char *s)
+{
+    if (a->n == a->cap) {
+        int cap = a->cap ? a->cap * 2 : 64;
+        char **nv = realloc(a->v, (size_t)cap * sizeof(*nv));
+
+        if (!nv)
+            return -1;
+        a->v = nv;
+        a->cap = cap;
+    }
+    char *p = strdup(s);
+
+    if (!p)
+        return -1;
+    a->v[a->n++] = p;
+    return 0;
+}
+
+static void cfg_args_free(struct cfg_args *a)
+{
+    for (int i = 0; i < a->n; i++)
+        free(a->v[i]);
+    free(a->v);
+    a->v = NULL;
+    a->n = 0;
+    a->cap = 0;
+}
+
+static void cfg_args_free_atexit(void)
+{
+    cfg_args_free(&g_cfg_merged);
+}
+
+static int cfg_is_bool_opt(const char *key)
+{
+    for (int i = 0; g_cfg_bool_opts[i]; i++)
+        if (!strcmp(key, g_cfg_bool_opts[i]))
+            return 1;
+    return 0;
+}
+
+static int cfg_streq_ci(const char *a, const char *b)
+{
+    while (*a && *b) {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b))
+            return 0;
+        a++;
+        b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+/* 去首尾空白，返回原缓冲区里第一个非空白字符的位置 */
+static char *cfg_trim(char *s)
+{
+    char *end;
+
+    while (*s && isspace((unsigned char)*s))
+        s++;
+    end = s + strlen(s);
+    while (end > s && isspace((unsigned char)end[-1]))
+        *--end = '\0';
+    return s;
+}
+
+/* 解析一行并追加到 out。返回 0 成功，-1 失败。 */
+static int cfg_emit_line(struct cfg_args *out, char *line,
+                         const char *path, int lineno)
+{
+    char *p = cfg_trim(line);
+    char *key, *val = NULL, *eq, *ws, *norm;
+    size_t klen, j;
+    int prefix;
+
+    if (*p == '\0' || *p == '#')
+        return 0;
+
+    /* 先按第一个 '=' 切；没有 '=' 时再按第一个空白切 */
+    eq = strchr(p, '=');
+    if (eq) {
+        *eq = '\0';
+        key = p;
+        val = eq + 1;
+    } else {
+        ws = p;
+        while (*ws && !isspace((unsigned char)*ws))
+            ws++;
+        key = p;
+        if (*ws) {
+            *ws = '\0';
+            val = ws + 1;
+        }
+    }
+    key = cfg_trim(key);
+    if (val)
+        val = cfg_trim(val);
+    if (key[0] == '\0') {
+        fprintf(stderr, "配置文件 %s 第 %d 行缺少参数名\n", path, lineno);
+        return -1;
+    }
+
+    /* 首尾是一对相同引号时剥掉 */
+    if (val) {
+        size_t len = strlen(val);
+
+        if (len >= 2 && (val[0] == '"' || val[0] == '\'') &&
+            val[len - 1] == val[0]) {
+            val[len - 1] = '\0';
+            val++;
+        }
+    }
+
+    /* key 归一化：'_' 转 '-'，不以 '--' 开头则补前缀 */
+    klen = strlen(key);
+    prefix = !(klen >= 2 && key[0] == '-' && key[1] == '-');
+    norm = malloc(klen + (prefix ? 3u : 1u));
+    if (!norm) {
+        fprintf(stderr, "内存不足，无法展开配置文件 %s\n", path);
+        return -1;
+    }
+    j = 0;
+    if (prefix) {
+        norm[j++] = '-';
+        norm[j++] = '-';
+    }
+    for (size_t i = 0; i < klen; i++)
+        norm[j++] = key[i] == '_' ? '-' : key[i];
+    norm[j] = '\0';
+
+    if (!strcmp(norm, "--config")) {
+        fprintf(stderr, "配置文件 %s 第 %d 行不允许出现 config"
+                        "（不支持嵌套配置）\n", path, lineno);
+        free(norm);
+        return -1;
+    }
+
+    if (cfg_is_bool_opt(norm)) {
+        int on = 1;
+
+        if (val && *val) {
+            if (cfg_streq_ci(val, "1") || cfg_streq_ci(val, "true") ||
+                cfg_streq_ci(val, "yes") || cfg_streq_ci(val, "on")) {
+                on = 1;
+            } else if (cfg_streq_ci(val, "0") ||
+                       cfg_streq_ci(val, "false") ||
+                       cfg_streq_ci(val, "no") ||
+                       cfg_streq_ci(val, "off")) {
+                on = 0;
+            } else {
+                fprintf(stderr,
+                        "配置文件 %s 第 %d 行布尔项 %s 的取值无法识别: %s\n",
+                        path, lineno, norm, val);
+                free(norm);
+                return -1;
+            }
+        }
+        if (on && cfg_args_push(out, norm) != 0) {
+            fprintf(stderr, "内存不足，无法展开配置文件 %s\n", path);
+            free(norm);
+            return -1;
+        }
+    } else if (val && *val) {
+        /* 带值参数展开成两个参数；空值视为未配置，跳过 */
+        if (cfg_args_push(out, norm) != 0 ||
+            cfg_args_push(out, val) != 0) {
+            fprintf(stderr, "内存不足，无法展开配置文件 %s\n", path);
+            free(norm);
+            return -1;
+        }
+    }
+    free(norm);
+    return 0;
+}
+
+static int cfg_load_file(const char *path, struct cfg_args *out)
+{
+    FILE *fp = fopen(path, "r");
+    char *line = NULL;
+    size_t cap = 0;
+    int lineno = 0, rc = 0;
+
+    if (!fp) {
+        fprintf(stderr, "无法打开配置文件 %s: %s\n", path, strerror(errno));
+        return -1;
+    }
+    while (getline(&line, &cap, fp) >= 0) {
+        lineno++;
+        if (cfg_emit_line(out, line, path, lineno) != 0) {
+            rc = -1;
+            break;
+        }
+    }
+    if (rc == 0 && ferror(fp)) {
+        fprintf(stderr, "读取配置文件 %s 失败: %s\n", path, strerror(errno));
+        rc = -1;
+    }
+    free(line);
+    fclose(fp);
+    return rc;
 }
 
 /* ---- 排序辅助 ---- */
@@ -2780,7 +3012,9 @@ static void emit_peer_snapshot(struct stats *st)
     free(c.items);
 }
 
+#ifndef APPDFI_LITE
 static void quota_tick(int64_t now_ms);
+#endif
 
 static void emit_ip_snapshot(struct stats *st)
 {
@@ -2916,8 +3150,10 @@ static void report_tick(void *ud)
 
     live_recount(rc->st, collector_flow_table(rc->coll));
     report_sample(rc, rc->st, &cc, flow_count, now_ms);
+#ifndef APPDFI_LITE
     /* 当日限额：读 tc 计数器累计用量，用完就把通道里的流断掉 */
     quota_tick(now_ms);
+#endif
     /* 请求方向的挂载面在启动时可能还没有默认路由（PPPoE 还没拨上来）。
      * 挂载状态直接决定"首包阻断到底有没有生效"，所以它要能自愈，不能只
      * 靠重启或下次 SIGHUP。内部 60 秒节流，挂上之后立刻返回。 */
@@ -4564,8 +4800,9 @@ static int write_facts_file(const char *out_path, struct stats *st, uint64_t seq
 
 #define FACT_QUERY_DEF_LIMIT  256u
 #define FACT_QUERY_MAX_LIMIT  2048u
-#define FACT_QUERY_LINE_MAX   1024u
+#define FACT_QUERY_LINE_MAX   2048u
 #define FACT_QUERY_TIMEOUT_S  2
+#define FACT_Q_NAME_MAX       128u
 
 struct fact_snap_row {
     struct fact f;
@@ -4605,6 +4842,16 @@ struct fact_q_filter {
         uint8_t addr[16];
     } peer, dev;
     uint32_t limit;
+    uint16_t port;
+    int has_port;
+    uint8_t proto;
+    int has_proto;
+    char url[FACT_Q_NAME_MAX + 1u];
+    int has_url;
+    char region[FACT_Q_NAME_MAX + 1u];
+    int has_region;
+    char isp[FACT_Q_NAME_MAX + 1u];
+    int has_isp;
 };
 
 struct fact_q_update_ctx {
@@ -4646,6 +4893,97 @@ static int fact_q_parse_u32(const char *s, uint32_t *out)
             return -1;
     }
     *out = (uint32_t)v;
+    return 0;
+}
+
+/* 名称类过滤值（URL 名称、地区、运营商）允许空格与 UTF-8，但不接受
+ * 空串、控制字符和超过缓冲上限的内容。 */
+static int fact_q_name_valid(const char *s)
+{
+    size_t len;
+
+    if (!s || !*s)
+        return 0;
+    len = strlen(s);
+    if (len > FACT_Q_NAME_MAX)
+        return 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++)
+        if (*p <= 0x1f || *p == 0x7f)
+            return 0;
+    return 1;
+}
+
+static int fact_q_hexval(unsigned char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+
+/* 用 RFC 3986 百分号编码把带空格/UTF-8 的名称塞进以空白分隔的请求行。
+ * 只保留 unreserved 字符，其余一律 %XX，避免值里出现空白或控制字符。 */
+static int fact_q_pct_encode(const char *s, char *out, size_t cap)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    size_t n = 0;
+
+    if (!s || !out || cap == 0)
+        return -1;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        unsigned char c = *p;
+        int plain = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                    (c >= '0' && c <= '9') || c == '-' || c == '.' ||
+                    c == '_' || c == '~';
+
+        if (plain) {
+            if (n + 1u >= cap)
+                return -1;
+            out[n++] = (char)c;
+        } else {
+            if (n + 3u >= cap)
+                return -1;
+            out[n++] = '%';
+            out[n++] = hex[c >> 4];
+            out[n++] = hex[c & 0x0fu];
+        }
+    }
+    out[n] = '\0';
+    return 0;
+}
+
+/* 解码请求行里的百分号编码；非法转义、截断或解码出 NUL 都判失败。 */
+static int fact_q_pct_decode(const char *s, char *out, size_t cap)
+{
+    size_t n = 0;
+
+    if (!s || !out || cap == 0)
+        return -1;
+    while (*s) {
+        unsigned char c;
+
+        if (*s == '%') {
+            int hi, lo;
+
+            if (!s[1] || !s[2])
+                return -1;
+            hi = fact_q_hexval((unsigned char)s[1]);
+            lo = fact_q_hexval((unsigned char)s[2]);
+            if (hi < 0 || lo < 0)
+                return -1;
+            c = (unsigned char)((hi << 4) | lo);
+            s += 3;
+        } else {
+            c = (unsigned char)*s++;
+        }
+        if (c == 0 || n + 1u >= cap)
+            return -1;
+        out[n++] = (char)c;
+    }
+    out[n] = '\0';
     return 0;
 }
 
@@ -4692,6 +5030,42 @@ static int fact_q_parse_line(char *line, struct fact_q_filter *q)
         } else if (!strcmp(k, "dev")) {
             q->dev.set = 1;
             q->dev.valid = fact_q_parse_ip(v, &q->dev.ver, q->dev.addr) == 0;
+        } else if (!strcmp(k, "port")) {
+            uint32_t n;
+            if (fact_q_parse_u32(v, &n) == 0 && n >= 1u && n <= 65535u) {
+                q->port = (uint16_t)n;
+                q->has_port = 1;
+            } else {
+                q->invalid = 1;
+            }
+        } else if (!strcmp(k, "proto")) {
+            uint32_t n;
+            if (fact_q_parse_u32(v, &n) == 0 && n <= 255u) {
+                q->proto = (uint8_t)n;
+                q->has_proto = 1;
+            } else {
+                q->invalid = 1;
+            }
+        } else if (!strcmp(k, "url") || !strcmp(k, "region") ||
+                   !strcmp(k, "isp")) {
+            char *dst;
+            int *has;
+
+            if (!strcmp(k, "url")) {
+                dst = q->url;
+                has = &q->has_url;
+            } else if (!strcmp(k, "region")) {
+                dst = q->region;
+                has = &q->has_region;
+            } else {
+                dst = q->isp;
+                has = &q->has_isp;
+            }
+            if (fact_q_pct_decode(v, dst, FACT_Q_NAME_MAX + 1u) != 0 ||
+                !fact_q_name_valid(dst))
+                q->invalid = 1;
+            else
+                *has = 1;
         } else if (!strcmp(k, "limit")) {
             uint32_t n;
             if (fact_q_parse_u32(v, &n) == 0) {
@@ -4720,6 +5094,79 @@ static int fact_q_match_dev(const struct fact *f, const uint8_t *addr, int ver)
     return memcmp(f->dev, addr, ver == 4 ? 4u : 16u) == 0;
 }
 
+/* --url 只匹配未分类流量（app_id == 0）经域名库查到的应用名称。 */
+static int fact_q_match_url(const struct fact *f, const char *name)
+{
+    if (f->app_id != 0 || !f->domain[0] || !g_url)
+        return 0;
+    int32_t ui = urlpack_match(g_url, f->domain);
+
+    if (ui < 0)
+        return 0;
+    const struct urlpack_ent *ue = urlpack_entry(g_url, (uint32_t)ui);
+
+    return ue && ue->name && strcmp(ue->name, name) == 0;
+}
+
+/* 地区键与 grp_build()/traffic_regions 同口径：有 cc 时是 cc（非 IANA
+ * 且带 cp 时为 "cc cp"），否则回退 loc 的前两段；都没有时为未知。
+ * 查询名称允许只写 cc，也允许写完整的 "cc cp"。 */
+static int fact_q_match_region(const char *want, const char *cc,
+                               const char *cp, const char *loc)
+{
+    if (cc[0]) {
+        if (!strcmp(want, cc))
+            return 1;
+        if (cp[0] && strncmp(cc, "IANA", 4) != 0) {
+            char key[FACT_Q_NAME_MAX + 1u];
+
+            snprintf(key, sizeof(key), "%s %s", cc, cp);
+            return !strcmp(want, key);
+        }
+        return 0;
+    }
+    if (loc[0]) {
+        char buf[96];
+        char *a, *b;
+
+        snprintf(buf, sizeof(buf), "%s", loc);
+        a = strtok(buf, " \t–—|");
+        b = strtok(NULL, " \t–—|");
+        if (a) {
+            char key[FACT_Q_NAME_MAX + 1u];
+
+            if (b && strlen(b) <= 10)
+                snprintf(key, sizeof(key), "%s %s", a, b);
+            else
+                snprintf(key, sizeof(key), "%s", a);
+            return !strcmp(want, key);
+        }
+    }
+    return !strcmp(want, "未知") || !strcmp(want, "Unknown");
+}
+
+/* 对端位置过滤：地区与运营商共用一次 peer_loc() 查询。 */
+static int fact_q_match_loc(const struct fact *f, const struct fact_q_filter *q)
+{
+    char loc[96], cc[64], cp[64], isp[64];
+
+    peer_loc(f->ipver, f->peer, loc, sizeof(loc), NULL,
+             cc, sizeof(cc), cp, sizeof(cp), isp, sizeof(isp));
+    if (q->has_region &&
+        !fact_q_match_region(q->region, cc, cp, loc))
+        return 0;
+    if (q->has_isp) {
+        if (isp[0]) {
+            if (strcmp(isp, q->isp) != 0)
+                return 0;
+        } else if (strcmp(q->isp, "未知") != 0 &&
+                   strcmp(q->isp, "Unknown") != 0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static int fact_q_match_row(const struct fact_snap_row *r,
                             const struct fact_q_filter *q)
 {
@@ -4737,6 +5184,14 @@ static int fact_q_match_row(const struct fact_snap_row *r,
         if (!q->dev.valid || !fact_q_match_dev(f, q->dev.addr, q->dev.ver))
             return 0;
     }
+    if (q->has_port && f->dport != q->port)
+        return 0;
+    if (q->has_proto && f->proto != q->proto)
+        return 0;
+    if (q->has_url && !fact_q_match_url(f, q->url))
+        return 0;
+    if ((q->has_region || q->has_isp) && !fact_q_match_loc(f, q))
+        return 0;
     return 1;
 }
 
@@ -5133,6 +5588,10 @@ static int report_doc_write(const char *path, struct stats *st, int topn)
 #define APPDFI_BUILD_ID "unknown"
 #endif
     fprintf(f, ",\"build\":\"%s\"", APPDFI_BUILD_ID);
+#ifdef APPDFI_LITE
+    /* lite 版不加载执行层，也不在状态文档里报告 eBPF/nft/tc 的加载情况。 */
+    fprintf(f, ",\"lite\":true");
+#endif
     /* 地理条件与地库的可用性。带地理条件的规则在没加载库时一条都不会命中
      * （fail-closed，见 pol_geo_rules 的语义），而面板上规则照列、流量照走，
      * 看不出失效。两个数由引擎给：库加载了几个、有多少条规则带地理条件，
@@ -5172,6 +5631,7 @@ static int report_doc_write(const char *path, struct stats *st, int topn)
     /* 同一条流里换了域名、被跳过的名字判据次数。见 doc_meta 的注释。 */
     fprintf(f, ",\"domain_mismatch\":%llu",
             (unsigned long long)g_meta.domain_mismatch);
+#ifndef APPDFI_LITE
     /* 执行层。mark_mode 是"实际能把标打进去的那条路"：
      *   bpf  = eBPF 分类器已加载（flowtable 卸载也拦得住）
      *   nft  = 只有 nft 的 markchain（卸载开时对已卸载连接失效）
@@ -5243,6 +5703,7 @@ static int report_doc_write(const char *path, struct stats *st, int topn)
                 fprintf(f, ",\"offload_risk\":1");
         }
     }
+#endif
     /* 策略命中次数。面板要用它回答"我加的规则到底有没有在生效"——
      * 没有这个数，规则写了不生效与规则写了没命中在页面上长得一模一样。
      * 与 bpf_blocked 分开计：那个是"真的丢了几次"，这个是"判定命中了几次"，
@@ -5263,6 +5724,7 @@ static int report_doc_write(const char *path, struct stats *st, int topn)
             fprintf(f, ",\"log\":%s", ls);
     }
 
+#ifndef APPDFI_LITE
     /* 通道/分级的实际用量。采样在 quota_tick 的 30 秒节拍上完成
      * （chn_usage_sync 一次 tc -s class show 读完整棵树），这里只渲染
      * 缓存值——每写一次 status.json 都 fork 一次 tc 会把开销摊到秒级。
@@ -5281,6 +5743,7 @@ static int report_doc_write(const char *path, struct stats *st, int topn)
     fprintf(f, ",\"channels\":");
     chn_stats_json(f, g_chn, g_chn_sample_ms, now_realtime_ms(),
                    CHN_USAGE_SAMPLE_MS);
+#endif
 
     int first = 0;   /* meta 已占第一位，后面各节自己补逗号 */
     g_tc_apps = g_tc_domains = g_tc_peers = g_tc_ports = 0;
@@ -5946,6 +6409,11 @@ static void facts_query_usage(const char *prog)
             "  --domain <域名>    按域名精确过滤\n"
             "  --peer <IP>        按对端 IP 过滤\n"
             "  --dev <IP>         按本端设备 IP 过滤\n"
+            "  --port <1..65535>  按服务端口精确过滤\n"
+            "  --proto <0..255>   按协议号精确过滤\n"
+            "  --url <名称>       按域名库应用名称精确过滤\n"
+            "  --region <名称>    按对端地区过滤（如 中国 江苏省）\n"
+            "  --isp <名称>       按对端运营商过滤（如 中国电信）\n"
             "  --limit <N>        最多返回多少条（默认 %u，上限 %u）\n",
             prog, FACTS_QUERY_DEFAULT_OUT,
             FACT_QUERY_DEF_LIMIT, FACT_QUERY_MAX_LIMIT);
@@ -5957,8 +6425,13 @@ static int cmd_facts(int argc, char **argv)
     const char *domain = NULL;
     const char *peer = NULL;
     const char *dev = NULL;
+    const char *url_name = NULL;
+    const char *region = NULL;
+    const char *isp = NULL;
     uint32_t app = 0;
     uint32_t limit = FACT_QUERY_DEF_LIMIT;
+    uint32_t port = 0, proto = 0;
+    int has_port = 0, has_proto = 0;
 
     if (argc < 3) {
         facts_query_usage(argv[0]);
@@ -5982,7 +6455,10 @@ static int cmd_facts(int argc, char **argv)
         }
         if (strcmp(a, "--output") && strcmp(a, "--app") &&
             strcmp(a, "--domain") && strcmp(a, "--peer") &&
-            strcmp(a, "--dev") && strcmp(a, "--limit")) {
+            strcmp(a, "--dev") && strcmp(a, "--limit") &&
+            strcmp(a, "--port") && strcmp(a, "--proto") &&
+            strcmp(a, "--url") && strcmp(a, "--region") &&
+            strcmp(a, "--isp")) {
             fprintf(stderr, "未知参数: %s\n", a);
             facts_query_usage(argv[0]);
             return 2;
@@ -6036,6 +6512,32 @@ static int cmd_facts(int argc, char **argv)
                 return 2;
             }
             dev = v;
+        } else if (!strcmp(a, "--port")) {
+            if (fact_q_parse_u32(v, &port) != 0 ||
+                port < 1u || port > 65535u) {
+                fprintf(stderr, "--port 取值范围 1..65535\n");
+                return 2;
+            }
+            has_port = 1;
+        } else if (!strcmp(a, "--proto")) {
+            if (fact_q_parse_u32(v, &proto) != 0 || proto > 255u) {
+                fprintf(stderr, "--proto 取值范围 0..255\n");
+                return 2;
+            }
+            has_proto = 1;
+        } else if (!strcmp(a, "--url") || !strcmp(a, "--region") ||
+                   !strcmp(a, "--isp")) {
+            if (!fact_q_name_valid(v)) {
+                fprintf(stderr, "%s 不能为空、超过 %u 字节或含控制字符\n",
+                        a, FACT_Q_NAME_MAX);
+                return 2;
+            }
+            if (!strcmp(a, "--url"))
+                url_name = v;
+            else if (!strcmp(a, "--region"))
+                region = v;
+            else
+                isp = v;
         } else if (!strcmp(a, "--limit")) {
             if (fact_q_parse_u32(v, &limit) != 0) {
                 fprintf(stderr, "--limit 取值范围 0..%u\n",
@@ -6047,7 +6549,8 @@ static int cmd_facts(int argc, char **argv)
         }
     }
 
-    char line[1024];
+    char line[FACT_QUERY_LINE_MAX];
+    char enc[FACT_Q_NAME_MAX * 3u + 1u];
     int off = 0;
 #define FACTS_APPEND(...) do {                                                \
         int n_ = snprintf(line + off, sizeof(line) - (size_t)off, __VA_ARGS__); \
@@ -6066,6 +6569,31 @@ static int cmd_facts(int argc, char **argv)
         FACTS_APPEND(" peer=%s", peer);
     if (dev)
         FACTS_APPEND(" dev=%s", dev);
+    if (has_port)
+        FACTS_APPEND(" port=%u", (unsigned)port);
+    if (has_proto)
+        FACTS_APPEND(" proto=%u", (unsigned)proto);
+    if (url_name) {
+        if (fact_q_pct_encode(url_name, enc, sizeof(enc)) != 0) {
+            fprintf(stderr, "查询参数过长\n");
+            return 2;
+        }
+        FACTS_APPEND(" url=%s", enc);
+    }
+    if (region) {
+        if (fact_q_pct_encode(region, enc, sizeof(enc)) != 0) {
+            fprintf(stderr, "查询参数过长\n");
+            return 2;
+        }
+        FACTS_APPEND(" region=%s", enc);
+    }
+    if (isp) {
+        if (fact_q_pct_encode(isp, enc, sizeof(enc)) != 0) {
+            fprintf(stderr, "查询参数过长\n");
+            return 2;
+        }
+        FACTS_APPEND(" isp=%s", enc);
+    }
     FACTS_APPEND(" limit=%u", (unsigned)limit);
     if ((size_t)off + 1u >= sizeof(line)) {
         fprintf(stderr, "查询参数过长\n");
@@ -9307,6 +9835,10 @@ static void bpf_attach_mounts(void)
  *    第一次重拨。 */
 static void bpf_retry_req_mount(void)
 {
+#ifdef APPDFI_LITE
+    /* lite 版不加载执行层，也不给请求方向挂 eBPF 分类器。 */
+    return;
+#else
     if (!g_bpf_down_ok)
         return;
     if (!g_exec || !exec_is_active(g_exec) || !exec_bpf_ok(g_exec))
@@ -9361,6 +9893,7 @@ static void bpf_retry_req_mount(void)
         g_bpf_attached = 1;
         LOGI("请求方向的分类器已补挂上（启动时没有默认路由）");
     }
+#endif
 }
 
 /* 策略从"没有任何组"变成"有组"时，执行层是在启动阶段被跳过的那一段。
@@ -9517,6 +10050,11 @@ static int seconds_to_midnight(void)
 }
 
 static unsigned long long g_quota_blocks;
+static void pol_log_hit(const struct tuple *k, struct flow *f, uint32_t app_id,
+                        int client_is_src, const struct pol_decision *d,
+                        const char *type, int enforced);
+
+#ifndef APPDFI_LITE
 /* 今天已经断过流的通道（按通道 id 索引，通道上限 192）。跨天清零：
  * 用量是新的，限额也该重新有额度 */
 #define QUOTA_DONE_MAX 256
@@ -9539,10 +10077,6 @@ static int quota_skip(const struct tuple *k, int client_is_src)
         return 1;
     return pkt_addr_is_private(k->ipver, daddr);
 }
-
-static void pol_log_hit(const struct tuple *k, struct flow *f, uint32_t app_id,
-                        int client_is_src, const struct pol_decision *d,
-                        const char *type, int enforced);
 
 static void quota_block_one(struct flow *f, void *arg)
 {
@@ -9616,6 +10150,7 @@ static void quota_tick(int64_t now_ms)
              g_quota_blocks - g_quota_blocks_before);
     }
 }
+#endif
 
 static void reload_rejudge_flows(void)
 {
@@ -9648,6 +10183,11 @@ static int reload_build(const char *dir, struct reload_result *out)
     out->pol = NULL;
     out->objs = NULL;
     out->chn = NULL;
+#ifdef APPDFI_LITE
+    /* lite 版不加载策略、对象与通道，SIGHUP 不产生控制面配置切换。 */
+    (void)dir;
+    return -1;
+#else
     if (!dir)
         return -1;
 
@@ -9664,6 +10204,7 @@ static int reload_build(const char *dir, struct reload_result *out)
     out->objs = no;
     out->chn = nc;
     return 0;
+#endif
 }
 
 /* 把构建好的配置挂上去并重判活跃流。必须在采集线程的 dispatch 之间执行：
@@ -11450,6 +11991,16 @@ int main(int argc, char **argv)
         usage(argv[0]);
         return 2;
     }
+#ifdef APPDFI_LITE
+    /* lite 版只做识别与统计，不包含策略、通道、限速与阻断那套控制面。
+     * 手敲这些子命令时直接拒绝，而不是让它读一份永远不会生效的配置。 */
+    if (!strcmp(argv[1], "policy") || !strcmp(argv[1], "sched") ||
+        !strcmp(argv[1], "channel") || !strcmp(argv[1], "rate") ||
+        !strcmp(argv[1], "object") || !strcmp(argv[1], "trafficlog")) {
+        fprintf(stdout, "appdpi-lite 不包含限速与阻断功能\n");
+        return 1;
+    }
+#endif
     if (!strcmp(argv[1], "sched"))
         return cmd_sched(argc, argv);
     if (!strcmp(argv[1], "channel"))
@@ -11484,11 +12035,19 @@ int main(int argc, char **argv)
         /* --json 要认：其它子命令都有这条，脚本里统一解析才不用为它开特例 */
         for (int i = 2; i < argc; i++) {
             if (!strcmp(argv[i], "--json")) {
+#ifdef APPDFI_LITE
+                printf("{\"version\":\"%s\",\"lite\":true}\n", APPDFI_VERSION);
+#else
                 printf("{\"version\":\"%s\"}\n", APPDFI_VERSION);
+#endif
                 return 0;
             }
         }
+#ifdef APPDFI_LITE
+        printf("appdpi %s (lite)\n", APPDFI_VERSION);
+#else
         printf("appdpi %s\n", APPDFI_VERSION);
+#endif
         return 0;
     }
     if (strcmp(argv[1], "capture")) {
@@ -11519,7 +12078,11 @@ int main(int argc, char **argv)
     int series_interval = 0;
     int series_keep = 0;
     /* 默认 nft：面板上已经没有阻断方式这个开关，选阻断就该真的丢。 */
+#ifdef APPDFI_LITE
+    const char *block_mode = "none";
+#else
     const char *block_mode = "nft";
+#endif
     int keep_days = 0;
     /* -1 表示未启用；0 对 flow/dns 是即时，对快照类是默认 15 秒。 */
     int log_ip_s = -1, log_flow = -1;
@@ -11530,7 +12093,44 @@ int main(int argc, char **argv)
     const char *nft_table = NULL;
     int n_geoip = 0;
 
-    if (parse_args(argc, argv, &o, &rules_path, &rulepack_path,
+    /* 展开 --config：配置文件参数在前，命令行（去掉 --config 自身）在后。
+     * parse_args 顺序解析，后出现的同键值覆盖前面的，于是命令行优先。
+     * 展开出的字符串必须活到进程退出（parse_args 会直接存指针），
+     * 在 exit 时统一释放。 */
+    struct cfg_args *merged = &g_cfg_merged;
+    if (cfg_args_push(merged, argv[0]) != 0 ||
+        cfg_args_push(merged, argv[1]) != 0) {
+        fprintf(stderr, "内存不足，无法展开参数\n");
+        cfg_args_free(merged);
+        return 2;
+    }
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--config") != 0)
+            continue;
+        if (i + 1 >= argc) {
+            fprintf(stderr, "参数 --config 缺少配置文件路径\n");
+            cfg_args_free(merged);
+            return 2;
+        }
+        if (cfg_load_file(argv[++i], merged) != 0) {
+            cfg_args_free(merged);
+            return 2;
+        }
+    }
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--config") == 0) {
+            i++;    /* 上面已展开，跳过路径值 */
+            continue;
+        }
+        if (cfg_args_push(merged, argv[i]) != 0) {
+            fprintf(stderr, "内存不足，无法展开参数\n");
+            cfg_args_free(merged);
+            return 2;
+        }
+    }
+    (void)atexit(cfg_args_free_atexit);
+
+    if (parse_args(merged->n, merged->v, &o, &rules_path, &rulepack_path,
                    &userpack_path,
                    &duration,
                    &json, &show, &n_geoip, &out_path, &host,
@@ -11541,7 +12141,12 @@ int main(int argc, char **argv)
                    &log_peer_s, &log_dns, &log_syslog, &log_dir,
                    &log_keep) != 0)
         return 2;
+#ifdef APPDFI_LITE
+    /* lite 版不加载执行层：无论配置/命令行怎么写，都按只判定不丢包处理。 */
+    block_mode = "none";
+#endif
     facts_set_default_cap((uint32_t)g_fact_cap);
+    facts_set_per_app_cap((uint32_t)g_detail_max);
     if (!o.iface && !o.pcap_file) {
         fprintf(stderr, "需要 --iface 或 --pcap\n");
         return 2;
@@ -11963,6 +12568,7 @@ int main(int argc, char **argv)
      * 没有目录就没有可落的东西。一条规则都没有时 pol_eval_active 直接
      * 返回未命中，等于不判定，不需要额外开关。 */
     if (persist_path) {
+#ifndef APPDFI_LITE
         g_pol = pol_load(persist_path);
         /* 带地理条件的规则依赖地库。没开 --geoip 时它们一条都不会命中，
          * 而界面上规则看起来完全正常——和当初 --inip 写错地址、--tos 下发
@@ -11979,6 +12585,7 @@ int main(int argc, char **argv)
         g_chn = chn_load(persist_path);
         /* 分级槽位用尽只在配置溢出时打一行告警；没有溢出时什么也不输出 */
         chn_warn_overflow(g_chn);
+#endif
         char tdir[256];
         dir_or_sub(g_traffic_dir_opt, persist_path, "traffic", tdir, sizeof(tdir));
         g_tlog = trafficlog_new_at(tdir,
@@ -11998,6 +12605,7 @@ int main(int argc, char **argv)
         collector_set_settle_cb(c, pol_log_end, NULL);
         g_collector = c;
         collector_set_reload_cb(c, reload_config, (void *)persist_path);
+#ifndef APPDFI_LITE
         if (g_pol && g_pol->n_rules > 0)
             LOGI("策略已加载：%d 条规则，%d 个时段", g_pol->n_rules,
                  g_pol->n_scheds);
@@ -12088,6 +12696,7 @@ int main(int argc, char **argv)
          * 放在这里而不是 exec_new 里面：exec 只管 nft/eBPF 的加载，
          * 不认识规则库，也不该认识。 */
         sync_first_packet_block();
+#endif
     }
 
     /* 孤立参数：配了却不生效，而且一声不吭。项目里对这类情况已有约定
