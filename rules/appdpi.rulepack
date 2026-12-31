@@ -9,7 +9,7 @@ generator	appdpi build
 source_version	20261229.175430
 inputs_sha256	base=500ae4a937d169a83b79ac688beaf20ee8c88f177dba79916b3bd5d73c75cf9e;hookers=f3ae04ad74757f4d0586094703281ffb649f7b63e28297cf1e287f66902cf5ca;magics=2d0ae981928bd64bf22afa12aca85f0dd779d6269d1b2300af12d0d21f8a6a17;identity=539d0f5652a536c54a366d6cd431ec2c3025f6a523e7e107c1b0e74986e96bf8;exts=2e7ef3886535241dc4d50ce3b3638229632bc9089666fb23a9db7932d1adab8a;runtime_keys=a277a9603f2a9cc86ecf02d8360752cde2a131b809acdafae2d152e2c88e2238;code_literals=bcf7bb650c27fe51c752c9b1244116ec895b53cd7ca66ac351d4f17af0d4383e;extra_ips=7a8f30c87f977cfd3b20d9822b90d1e860c8201f102f07c03fe58103dc8410fa;extra_rules=ec1262cb6f9e4d0249082752eeece3bb811632c62978ee31aec0564f72caaff0;dict=790dd69e300bf7b55acc6898d87c609483d6063ceae4ff94f409fb8c02803a59
 rule_types	-=122;cn=26;domain=4646;host=485;ip=773;payload=24;refer=13;ua=253;url=121
-counts	apps=1656;rules=6463;detectors=586;modules=4;segments=25;hookers=226;hookers_medium=685;exts=49;magics=8;identities=5;runtime_keys=485;subkeys=645;code_literals=22;records=6987
+counts	apps=1656;rules=6463;detectors=586;modules=4;segments=25;hookers=211;hookers_medium=700;exts=49;magics=8;identities=5;runtime_keys=485;subkeys=645;code_literals=22;records=6987
 note	规则库记录统计
 
 [apps]
@@ -9735,14 +9735,6 @@ trigger proto udp
 cond offset=30 width=2 value=1281
 source 内置规则
 
-[rule H0029]
-app 49
-app_name PPLive
-trigger first_byte 90
-trigger proto udp
-cond offset=9 width=1 value=1
-source 内置规则
-
 [rule H0030]
 app 49
 app_name PPLive
@@ -10292,22 +10284,6 @@ trigger proto udp
 cond offset=78 width=2 value=8270
 source 内置规则
 
-[rule H0125]
-app 288
-app_name 反恐行动OL
-trigger first_byte 90
-trigger proto udp
-cond offset=4 width=1 value=128
-source 内置规则
-
-[rule H0126]
-app 291
-app_name 新天下
-trigger first_byte 90
-trigger proto udp
-cond offset=6 width=1 value=1
-source 内置规则
-
 [rule H0128]
 app 313
 app_name VS对战平台
@@ -10392,14 +10368,6 @@ trigger proto udp
 cond offset=20 width=4 value=4294967295
 source 内置规则
 
-[rule H0140]
-app 345
-app_name TeamSpeak
-trigger first_byte 90
-trigger proto udp
-cond offset=10 width=1 value=6
-source 内置规则
-
 [rule H0144]
 app 352
 app_name 迅闪
@@ -10422,14 +10390,6 @@ app_name 网维大师
 trigger first_byte 90
 trigger proto udp
 cond offset=14 width=2 value=8192
-source 内置规则
-
-[rule H0148]
-app 362
-app_name 英雄联盟游戏
-trigger first_byte 90
-trigger proto udp
-cond offset=13 width=1 value=255
 source 内置规则
 
 [rule H0149]
@@ -10500,14 +10460,6 @@ cond offset=6 width=2 value=19539
 cond offset=1 width=1 value=1
 source 内置规则
 
-[rule H0160]
-app 423
-app_name DOTA2/CSGO
-trigger first_byte 90
-trigger proto udp
-cond offset=0 width=1 value=32
-source 内置规则
-
 [rule H0163]
 app 439
 app_name 远征
@@ -10551,14 +10503,6 @@ app_name 迅游
 trigger first_byte 90
 trigger proto udp
 cond offset=0 width=4 value=1515882245
-source 内置规则
-
-[rule H0173]
-app 481
-app_name 星际争霸/风暴英雄
-trigger first_byte 90
-trigger proto udp
-cond offset=2 width=1 value=18
 source 内置规则
 
 [rule H0174]
@@ -10611,14 +10555,6 @@ app_name 网络人
 trigger first_byte 90
 trigger proto udp
 cond offset=78 width=2 value=10277
-source 内置规则
-
-[rule H0183]
-app 528
-app_name 网络人
-trigger first_byte 90
-trigger proto udp
-cond offset=2 width=1 value=97
 source 内置规则
 
 [rule H0185]
@@ -10835,14 +10771,6 @@ app_name NBA2K
 trigger first_byte 90
 trigger proto udp
 cond offset=6 width=2 value=10
-source 内置规则
-
-[rule H0221]
-app 611
-app_name 三角洲行动/和平精英
-trigger first_byte 90
-trigger proto udp
-cond offset=32 width=1 value=8
 source 内置规则
 
 [rule H0222]
@@ -11070,14 +10998,6 @@ trigger proto udp
 cond offset=4 width=2 value=270
 source 内置规则
 
-[rule H0263]
-app 752
-app_name SpeedTest
-trigger first_byte 90
-trigger proto udp
-cond offset=4 width=1 value=32
-source 内置规则
-
 [rule H0264]
 app 755
 app_name 使命召唤/命运2
@@ -11303,14 +11223,6 @@ trigger proto udp
 cond offset=4 width=2 value=65535
 source 内置规则
 
-[rule H0301]
-app 875
-app_name 生死狙击
-trigger first_byte 90
-trigger proto udp
-cond offset=2 width=1 value=10
-source 内置规则
-
 [rule H0302]
 app 882
 app_name 映客
@@ -11371,28 +11283,12 @@ trigger proto udp
 cond offset=78 width=2 value=13568
 source 内置规则
 
-[rule H0311]
-app 906
-app_name Apex英雄
-trigger first_byte 90
-trigger proto udp
-cond offset=2 width=1 value=2
-source 内置规则
-
 [rule H0312]
 app 906
 app_name Apex英雄
 trigger first_byte 90
 trigger proto udp
 cond offset=12 width=4 value=91247
-source 内置规则
-
-[rule H0313]
-app 906
-app_name Apex英雄
-trigger first_byte 90
-trigger proto udp
-cond offset=2 width=1 value=2
 source 内置规则
 
 [rule H0314]
@@ -11436,14 +11332,6 @@ trigger proto udp
 cond offset=192 width=4 value=1263419974
 source 内置规则
 
-[rule H0320]
-app 950
-app_name Rustdesk
-trigger first_byte 90
-trigger proto udp
-cond offset=2 width=1 value=10
-source 内置规则
-
 [rule H0322]
 app 991
 app_name 崩坏
@@ -11475,14 +11363,6 @@ trigger first_byte 90
 trigger proto udp
 cond offset=8 width=4 value=2949120000
 cond offset=0 width=4 value=257
-source 内置规则
-
-[rule H0326]
-app 2090
-app_name 来疯
-trigger first_byte 90
-trigger proto udp
-cond offset=1 width=1 value=204
 source 内置规则
 
 [rule H0328]
@@ -17237,6 +17117,126 @@ app_name 广发易淘金
 trigger dir s2c
 trigger proto tcp
 cond offset=3 width=1 value=65
+source 内置规则
+
+[rule H0029]
+app 49
+app_name PPLive
+trigger first_byte 90
+trigger proto udp
+cond offset=9 width=1 value=1
+source 内置规则
+
+[rule H0125]
+app 288
+app_name 反恐行动OL
+trigger first_byte 90
+trigger proto udp
+cond offset=4 width=1 value=128
+source 内置规则
+
+[rule H0126]
+app 291
+app_name 新天下
+trigger first_byte 90
+trigger proto udp
+cond offset=6 width=1 value=1
+source 内置规则
+
+[rule H0140]
+app 345
+app_name TeamSpeak
+trigger first_byte 90
+trigger proto udp
+cond offset=10 width=1 value=6
+source 内置规则
+
+[rule H0148]
+app 362
+app_name 英雄联盟游戏
+trigger first_byte 90
+trigger proto udp
+cond offset=13 width=1 value=255
+source 内置规则
+
+[rule H0160]
+app 423
+app_name DOTA2/CSGO
+trigger first_byte 90
+trigger proto udp
+cond offset=0 width=1 value=32
+source 内置规则
+
+[rule H0173]
+app 481
+app_name 星际争霸/风暴英雄
+trigger first_byte 90
+trigger proto udp
+cond offset=2 width=1 value=18
+source 内置规则
+
+[rule H0183]
+app 528
+app_name 网络人
+trigger first_byte 90
+trigger proto udp
+cond offset=2 width=1 value=97
+source 内置规则
+
+[rule H0221]
+app 611
+app_name 三角洲行动/和平精英
+trigger first_byte 90
+trigger proto udp
+cond offset=32 width=1 value=8
+source 内置规则
+
+[rule H0263]
+app 752
+app_name SpeedTest
+trigger first_byte 90
+trigger proto udp
+cond offset=4 width=1 value=32
+source 内置规则
+
+[rule H0301]
+app 875
+app_name 生死狙击
+trigger first_byte 90
+trigger proto udp
+cond offset=2 width=1 value=10
+source 内置规则
+
+[rule H0311]
+app 906
+app_name Apex英雄
+trigger first_byte 90
+trigger proto udp
+cond offset=2 width=1 value=2
+source 内置规则
+
+[rule H0313]
+app 906
+app_name Apex英雄
+trigger first_byte 90
+trigger proto udp
+cond offset=2 width=1 value=2
+source 内置规则
+
+[rule H0320]
+app 950
+app_name Rustdesk
+trigger first_byte 90
+trigger proto udp
+cond offset=2 width=1 value=10
+source 内置规则
+
+[rule H0326]
+app 2090
+app_name 来疯
+trigger first_byte 90
+trigger proto udp
+cond offset=1 width=1 value=204
 source 内置规则
 
 
