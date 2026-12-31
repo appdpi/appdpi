@@ -22,6 +22,13 @@ MODE="${3:-all}"
 # 聚合时同名文件会互相覆盖；APK 的最终文件名统一由包元数据里的 arch 决定，
 # 通用包必须落到 <name>-<version>-noarch.apk（如 appdpi-rulepack-<version>-noarch.apk）。
 TARGET_ARCH="${4:-}"
+# 可选环境变量 DL_CACHE：缓存目录。非空时复用 feeds 与 dl/ 下载缓存，并把
+# 本次拉取到的内容写回该目录；为空时保持原有的在线构建流程。
+DL_CACHE="${DL_CACHE:-}"
+case "$DL_CACHE" in
+    ""|/) ;;
+    */) DL_CACHE=${DL_CACHE%/} ;;
+esac
 
 case "$MODE" in
 common|core|all) ;;
@@ -32,13 +39,62 @@ esac
 [ -f ./scripts/feeds ] || { echo "当前目录不是 SDK 根（找不到 ./scripts/feeds）" >&2; exit 1; }
 
 echo "==> 拉取 feeds（$MODE）"
+if [ "$MODE" = core ]; then
+    FEEDS="base packages"
+else
+    FEEDS="base packages luci"
+fi
+
+feeds_cache_hit=0
+if [ -n "$DL_CACHE" ]; then
+    feeds_cache_hit=1
+    for f in $FEEDS; do
+        if [ ! -d "$DL_CACHE/feeds/$f" ]; then
+            feeds_cache_hit=0
+            break
+        fi
+    done
+fi
+
+if [ "$feeds_cache_hit" = 1 ]; then
+    echo "    命中 feeds 缓存：$DL_CACHE/feeds"
+    mkdir -p feeds
+    for f in $FEEDS; do
+        rm -rf "feeds/$f"
+        cp -a "$DL_CACHE/feeds/$f" "feeds/$f"
+    done
+    ./scripts/feeds update -i
+else
+    if [ "$MODE" != core ]; then
+        ./scripts/feeds update base packages luci
+    fi
+    if [ "$MODE" != common ]; then
+        # 核心包只需要 C 编译依赖；不拉 luci-base，core 每个平台少一次 feed/克隆。
+        [ "$MODE" = all ] || ./scripts/feeds update base packages
+    fi
+    if [ -n "$DL_CACHE" ]; then
+        echo "    保存 feeds 缓存：$DL_CACHE/feeds"
+        mkdir -p "$DL_CACHE/feeds"
+        for f in $FEEDS; do
+            # 历史命令里的 base 不一定是真实 feed（SDK 的 base 包不在 feeds 下），
+            # 目录不存在时跳过，避免缓存写回失败。
+            [ -d "feeds/$f" ] || continue
+            dst="$DL_CACHE/feeds/$f"
+            tmp="$DL_CACHE/feeds/.$f.tmp.$$"
+            rm -rf "$tmp"
+            mkdir -p "$tmp"
+            cp -a "feeds/$f/." "$tmp/"
+            find "$tmp" -name .git -type d -prune -exec rm -rf {} +
+            rm -rf "$dst"
+            mv "$tmp" "$dst"
+        done
+    fi
+fi
+
 if [ "$MODE" != core ]; then
-    ./scripts/feeds update base packages luci
     ./scripts/feeds install luci-base
 fi
 if [ "$MODE" != common ]; then
-    # 核心包只需要 C 编译依赖；不拉 luci-base，core 每个平台少一次 feed/克隆。
-    [ "$MODE" = all ] || ./scripts/feeds update base packages
     ./scripts/feeds install libpcap zlib
 fi
 
@@ -62,6 +118,15 @@ if [ "$MODE" != core ]; then
         echo 'CONFIG_PACKAGE_luci-base=y' >> .config
 fi
 make defconfig >/dev/null
+
+if [ -n "$DL_CACHE" ] && [ -d "$DL_CACHE/dl" ]; then
+    echo "==> 导入 dl 缓存"
+    mkdir -p dl
+    for f in "$DL_CACHE"/dl/*; do
+        [ -e "$f" ] || continue
+        cp -a "$f" dl/
+    done
+fi
 
 build_common() {
     echo "==> 编译通用包（x86 SDK）"
@@ -119,6 +184,18 @@ elif [ "$MODE" = common ]; then
     build_common
 else
     build_core
+fi
+
+if [ -n "$DL_CACHE" ]; then
+    echo "==> 保存 dl 缓存"
+    mkdir -p "$DL_CACHE/dl"
+    for f in dl/*; do
+        [ -e "$f" ] || continue
+        case "$f" in
+            *.dl) continue ;;
+        esac
+        cp -a "$f" "$DL_CACHE/dl/"
+    done
 fi
 
 echo "==> 收集产物"
