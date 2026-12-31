@@ -9,7 +9,7 @@ generator	appdpi build
 source_version	20261229.175430
 inputs_sha256	base=500ae4a937d169a83b79ac688beaf20ee8c88f177dba79916b3bd5d73c75cf9e;hookers=f3ae04ad74757f4d0586094703281ffb649f7b63e28297cf1e287f66902cf5ca;magics=2d0ae981928bd64bf22afa12aca85f0dd779d6269d1b2300af12d0d21f8a6a17;identity=539d0f5652a536c54a366d6cd431ec2c3025f6a523e7e107c1b0e74986e96bf8;exts=2e7ef3886535241dc4d50ce3b3638229632bc9089666fb23a9db7932d1adab8a;runtime_keys=a277a9603f2a9cc86ecf02d8360752cde2a131b809acdafae2d152e2c88e2238;code_literals=bcf7bb650c27fe51c752c9b1244116ec895b53cd7ca66ac351d4f17af0d4383e;extra_ips=7a8f30c87f977cfd3b20d9822b90d1e860c8201f102f07c03fe58103dc8410fa;extra_rules=ec1262cb6f9e4d0249082752eeece3bb811632c62978ee31aec0564f72caaff0;dict=790dd69e300bf7b55acc6898d87c609483d6063ceae4ff94f409fb8c02803a59
 rule_types	-=122;cn=26;domain=4646;host=485;ip=773;payload=24;refer=13;ua=253;url=121
-counts	apps=1657;rules=6463;detectors=586;modules=4;segments=25;hookers=231;hookers_medium=688;exts=49;magics=8;identities=5;runtime_keys=485;subkeys=645;code_literals=22;records=6987
+counts	apps=1656;rules=6463;detectors=586;modules=4;segments=25;hookers=226;hookers_medium=685;exts=49;magics=8;identities=5;runtime_keys=485;subkeys=645;code_literals=22;records=6987
 note	规则库记录统计
 
 [apps]
@@ -149,7 +149,6 @@ app_id	cat_id	name	name_zh	group_id	group_name	group_name_zh	rule_count	coverage
 133	3	xlkankan	迅雷看看	1027	nettv	网络电视	4	rules,hooker,hooker_medium,subkeys	-
 134	3	ppfilm	PPFilm	1027	nettv	网络电视	8	rules,hooker,hooker_medium,magic	node
 135	4	classin	Classin	1028	social	社交	1	rules,magic	-
-136	0	app_136	未收录于规则库字典（游戏加速器区段）	0			0	hooker,hooker_medium,magic	node
 137	10	ipfrag	IP分片	1034	other	其它	0	none	-
 138	5	youtube	Youtube	1029	stream	流媒体	13	rules,hooker,subkeys	node
 139	1	ospf	OSPF	1025	general	常用协议	0	none	-
@@ -9990,48 +9989,6 @@ cond offset=16 width=4 value=33554432
 cond offset=12 width=4 value=128
 source 内置规则
 
-[rule H0065]
-app 136
-app_name 未收录于特征库字典（游戏加速器区段）
-trigger first_byte 90
-trigger proto udp
-cond offset=12 width=1 value=1
-source 内置规则
-
-[rule H0066]
-app 136
-app_name 未收录于特征库字典（游戏加速器区段）
-trigger first_byte 90
-trigger proto udp
-cond offset=17 width=1 value=68
-cond offset=16 width=1 value=79
-source 内置规则
-
-[rule H0067]
-app 136
-app_name 未收录于特征库字典（游戏加速器区段）
-trigger first_byte 90
-trigger proto udp
-cond offset=78 width=2 value=20480
-source 内置规则
-
-[rule H0068]
-app 136
-app_name 未收录于特征库字典（游戏加速器区段）
-trigger first_byte 90
-trigger proto udp
-cond offset=68 width=4 value=4294967295
-source 内置规则
-
-[rule H0069]
-app 136
-app_name 未收录于特征库字典（游戏加速器区段）
-trigger first_byte 90
-trigger proto udp
-cond offset=2 width=1 value=4
-cond offset=6 width=2 value=0
-source 内置规则
-
 [rule H0070]
 app 138
 app_name Youtube
@@ -12438,15 +12395,6 @@ source 内置规则
 [rule HM0095]
 app 134
 app_name PPFilm
-trigger any
-trigger dir c2s
-trigger proto tcp
-len eq 216
-source 内置规则
-
-[rule HM0096]
-app 136
-app_name 未收录于特征库字典（游戏加速器区段）
 trigger any
 trigger dir c2s
 trigger proto tcp
@@ -15529,22 +15477,6 @@ app_name Classin
 trigger dir c2s
 trigger proto tcp
 cond offset=4 width=1 value=34
-source 内置规则
-
-[rule M0064]
-app 136
-app_name 未收录于特征库字典（游戏加速器区段）
-trigger dir s2c
-trigger proto tcp
-cond offset=1 width=1 value=128
-source 内置规则
-
-[rule M0065]
-app 136
-app_name 未收录于特征库字典（游戏加速器区段）
-trigger dir s2c
-trigger proto tcp
-cond offset=1 width=1 value=14
 source 内置规则
 
 [rule M0066]
