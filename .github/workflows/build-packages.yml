@@ -246,6 +246,19 @@ jobs:
               exit 1
             }
           done
+          ls .ci-dist/appdpi-lite*-${{ matrix.pkg_ext }}.zip >/dev/null 2>&1 || {
+            echo "没有产出 appdpi-lite 依赖压缩包 (.zip)" >&2
+            exit 1
+          }
+          for f in .ci-dist/appdpi-lite*-${{ matrix.pkg_ext }}.zip; do
+            listing=$(python3 -m zipfile -l "$f")
+            for dep in appdpi-lite libpcap zlib libgcc; do
+              printf '%s\n' "$listing" | grep -q "$dep" || {
+                echo "$f 缺少依赖包：$dep" >&2
+                exit 1
+              }
+            done
+          done
 
       - name: 上传核心产物
         uses: actions/upload-artifact@v4
@@ -358,7 +371,7 @@ jobs:
           SIGNING_ENABLED: ${{ steps.signing.outputs.enabled }}
         run: |
           set -eu
-          files="release-dist/*.ipk release-dist/*.apk"
+          files="release-dist/*.ipk release-dist/*.apk release-dist/*.zip"
           if [ "$SIGNING_ENABLED" = "true" ]; then
             files="$files release-dist/Packages.gz release-dist/Packages.sig release-dist/appdpi-ipk.pub release-dist/appdpi-apk.pem release-dist/packages-*.adb"
           fi

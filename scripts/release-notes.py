@@ -10,11 +10,19 @@ from __future__ import annotations
 
 import argparse
 import io
+import re
 import tarfile
 from dataclasses import dataclass
 from pathlib import Path
 
 MIB = 1024 * 1024
+
+# appdpi-lite 依赖压缩包：appdpi-lite-<version>-<arch>-<fmt>.zip。
+# 版本由 date-rN 组成，架构本身可能带连字符，所以用版本格式锚定解析。
+LITE_BUNDLE_RE = re.compile(
+    r"^appdpi-lite-(?P<version>\d{4}\.\d{2}\.\d{2}-r\d+)-"
+    r"(?P<arch>.+)-(?P<fmt>apk|ipk)\.zip$"
+)
 
 # 精简监控版与完整版互斥，不参与「完整版单台设备」的合计。
 LITE_PACKAGES = ("appdpi-lite", "luci-app-appdpi-lite")
@@ -52,6 +60,8 @@ class Package:
     arch: str
     installed_size: int
     path: Path
+    # True 表示 appdpi-lite 的依赖压缩包，不参与单包体积统计。
+    bundle: bool = False
 
 
 def parse_ipk(path: Path) -> Package:
@@ -116,6 +126,21 @@ def parse_apk(path: Path) -> Package:
     return Package(name=name, fmt="apk", arch=arch, installed_size=size, path=path)
 
 
+def parse_lite_bundle(path: Path) -> Package:
+    """从 appdpi-lite 依赖压缩包文件名解析架构与包格式。"""
+    match = LITE_BUNDLE_RE.match(path.name)
+    if match is None:
+        raise SystemExit(f"无法解析 appdpi-lite 依赖压缩包文件名：{path.name}")
+    return Package(
+        name="appdpi-lite",
+        fmt=match.group("fmt"),
+        arch=match.group("arch"),
+        installed_size=0,
+        path=path,
+        bundle=True,
+    )
+
+
 def discover(dist: Path) -> list[Package]:
     packages: list[Package] = []
     for path in sorted(dist.iterdir()):
@@ -125,11 +150,15 @@ def discover(dist: Path) -> list[Package]:
             packages.append(parse_ipk(path))
         elif path.suffix == ".apk":
             packages.append(parse_apk(path))
+        elif path.name.startswith("appdpi-lite-") and path.name.endswith(
+            ("-apk.zip", "-ipk.zip")
+        ):
+            packages.append(parse_lite_bundle(path))
     return packages
 
 
 def choose_reference(packages: list[Package], name: str = "appdpi") -> Package:
-    cores = [p for p in packages if p.name == name]
+    cores = [p for p in packages if p.name == name and not p.bundle]
     if not cores:
         raise SystemExit(f"Release 产物里没有 {name} 核心包")
 
@@ -145,8 +174,8 @@ def choose_reference(packages: list[Package], name: str = "appdpi") -> Package:
 
 def pick_common(packages: list[Package], ref: Package, name: str) -> Package | None:
     matches = [
-        p for p in packages if p.name == name and p.fmt == ref.fmt
-    ] or [p for p in packages if p.name == name]
+        p for p in packages if p.name == name and p.fmt == ref.fmt and not p.bundle
+    ] or [p for p in packages if p.name == name and not p.bundle]
     if not matches:
         return None
     # 同包名同格式正常只有一份；按路径排序保证结果可复现。
@@ -163,7 +192,9 @@ def format_links(
     """按 apk / ipk 的固定顺序生成下载链接，只列实际存在的格式。"""
     links: list[str] = []
     for fmt in ("apk", "ipk"):
-        matches = [p for p in packages if p.name == name and p.fmt == fmt]
+        matches = [
+            p for p in packages if p.name == name and p.fmt == fmt and not p.bundle
+        ]
         if not matches:
             continue
         matches.sort(key=lambda p: (p.arch not in ("noarch", "all"), str(p.path)))
@@ -173,9 +204,18 @@ def format_links(
 
 
 def arch_links(
-    packages: list[Package], name: str, arch: str, tag: str, repo: str
+    packages: list[Package],
+    name: str,
+    arch: str,
+    tag: str,
+    repo: str,
+    prefer_bundle: bool = False,
 ) -> str:
-    """列出指定包在指定 CPU 架构下的 apk / ipk 下载链接。"""
+    """列出指定包在指定 CPU 架构下的 apk / ipk 下载链接。
+
+    prefer_bundle=True 时优先指向 appdpi-lite 的依赖压缩包，该格式没有
+    压缩包再回退到单包。
+    """
     links: list[str] = []
     for fmt in ("apk", "ipk"):
         matches = [
@@ -184,7 +224,10 @@ def arch_links(
         ]
         if not matches:
             continue
-        pkg = min(matches, key=lambda p: str(p.path))
+        bundles = [p for p in matches if p.bundle]
+        singles = [p for p in matches if not p.bundle]
+        candidates = (bundles or singles) if prefer_bundle else (singles or bundles)
+        pkg = min(candidates, key=lambda p: str(p.path))
         links.append(f"[{fmt}]({download_url(repo, tag, pkg.path.name)})")
     return " / ".join(links) if links else "—"
 
@@ -271,18 +314,24 @@ def build_body(packages: list[Package], tag: str, repo: str) -> str:
         "",
         "## 核心引擎按 CPU 架构下载",
         "",
-        "| CPU 平台 | appdpi | appdpi-lite |",
+        "| CPU 平台 | appdpi（单包） | appdpi-lite（含依赖压缩包 .zip） |",
         "|---|---|---|",
     ]
     if archs:
         for arch in archs:
             lines.append(
                 f"| `{arch}` | {arch_links(packages, 'appdpi', arch, tag, repo)} | "
-                f"{arch_links(packages, 'appdpi-lite', arch, tag, repo)} |"
+                f"{arch_links(packages, 'appdpi-lite', arch, tag, repo, prefer_bundle=True)} |"
             )
     else:
         lines.append("| — | — | — |")
 
+    lines.append("")
+    lines.append(
+        "`appdpi-lite` 压缩包内已打包同架构同 SDK 的 `appdpi-lite`、"
+        "`libpcap1`、`zlib`、`libgcc1`，解压后可直接离线安装，"
+        "免去社区固件缺依赖的困扰。"
+    )
     lines.append("")
     if ref.arch == "x86_64":
         lines.append(

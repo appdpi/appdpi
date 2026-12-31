@@ -53,6 +53,9 @@ if [ "$MODE" != common ]; then
         echo 'CONFIG_PACKAGE_libpcap=y' >> .config
     grep -qx 'CONFIG_PACKAGE_zlib=y' .config 2>/dev/null || \
         echo 'CONFIG_PACKAGE_zlib=y' >> .config
+    # libgcc1 与引擎二进制一起发布，供缺少 libgcc_s 的社区固件离线安装。
+    grep -qx 'CONFIG_PACKAGE_libgcc=y' .config 2>/dev/null || \
+        echo 'CONFIG_PACKAGE_libgcc=y' >> .config
 fi
 if [ "$MODE" != core ]; then
     grep -qx 'CONFIG_PACKAGE_luci-base=y' .config 2>/dev/null || \
@@ -100,6 +103,8 @@ build_core() {
     # appdpi-rulepack（通用包）和内核模块依赖再走一遍。
     make package/feeds/base/libpcap/compile -j"$(nproc)" || exit 1
     make package/feeds/base/zlib/compile -j"$(nproc)" || exit 1
+    # libgcc1 随 toolchain 包产出，通常落在 bin/targets/*/packages/。
+    make package/toolchain/compile -j"$(nproc)" || exit 1
     make package/appdpi/appdpi/clean >/dev/null 2>&1 || true
     # appdpi 与 appdpi-lite 定义在同一目录的 Makefile 里，编译目录目标会
     # 同时产出两个包，collect() 再把两者都收集走。
@@ -199,6 +204,101 @@ collect() {
     done
 }
 
+# 把 appdpi-lite 与它运行时需要的 4 个包打成一个扁平 zip，供社区固件离线安装。
+# 依赖包可能分处 bin/packages（libpcap1、zlib）与 bin/targets/*/packages
+# （libgcc1），所以统一从 bin/ 搜索；apk 侧车只给 Release 体积统计用，不进 zip。
+package_lite_bundle() {
+    lite_pkg=""
+    for f in "$OUT"/appdpi-lite_*.ipk "$OUT"/appdpi-lite-[0-9]*.apk; do
+        [ -f "$f" ] || continue
+        lite_pkg=$f
+        break
+    done
+    [ -n "$lite_pkg" ] || {
+        echo "缺少 appdpi-lite 包，无法生成依赖压缩包" >&2
+        exit 1
+    }
+
+    base=$(basename "$lite_pkg")
+    case "$base" in
+        *.apk)
+            ext=apk
+            arch=$(apk_arch_of "$lite_pkg") || {
+                echo "无法读取 appdpi-lite 的 APK 架构：$lite_pkg" >&2
+                exit 1
+            }
+            rest=${base#appdpi-lite-}
+            suffix="-${arch}.apk"
+            case "$rest" in
+                *"$suffix") version=${rest%"$suffix"} ;;
+                *)
+                    echo "无法从文件名解析 appdpi-lite 版本：$base" >&2
+                    exit 1
+                    ;;
+            esac
+            ;;
+        *.ipk)
+            ext=ipk
+            rest=${base#appdpi-lite_}
+            rest=${rest%.ipk}
+            version=${rest%%_*}
+            arch=${rest#*_}
+            [ -n "$version" ] && [ "$version" != "$rest" ] && [ -n "$arch" ] || {
+                echo "无法从文件名解析 appdpi-lite 版本或架构：$base" >&2
+                exit 1
+            }
+            ;;
+        *)
+            echo "未知的 appdpi-lite 包格式：$base" >&2
+            exit 1
+            ;;
+    esac
+    [ -n "$version" ] && [ -n "$arch" ] || {
+        echo "无法从包名解析 appdpi-lite 版本或架构：$base" >&2
+        exit 1
+    }
+
+    find_dep() {
+        find bin -type f -name "$1" ! -name '*-dev*' ! -name '*-dbg*' \
+            2>/dev/null | LC_ALL=C sort | head -n 1
+    }
+    libpcap=$(find_dep "libpcap1*.${ext}")
+    zlib_pkg=$(find_dep "zlib*.${ext}")
+    libgcc=$(find_dep "libgcc1*.${ext}")
+
+    [ -n "$libpcap" ] || {
+        echo "缺少运行时依赖包：libpcap1（${ext}）" >&2
+        exit 1
+    }
+    [ -n "$zlib_pkg" ] || {
+        echo "缺少运行时依赖包：zlib（${ext}）" >&2
+        exit 1
+    }
+    [ -n "$libgcc" ] || {
+        echo "缺少运行时依赖包：libgcc1（${ext}）" >&2
+        exit 1
+    }
+
+    zip_name="appdpi-lite-${version}-${arch}-${ext}.zip"
+    zip_path="$OUT/$zip_name"
+    python3 - "$zip_path" "$lite_pkg" "$libpcap" "$zlib_pkg" "$libgcc" <<'PY' || exit 1
+import sys
+import zipfile
+from pathlib import Path
+
+out = Path(sys.argv[1])
+inputs = [Path(arg) for arg in sys.argv[2:]]
+for path in inputs:
+    if not path.is_file():
+        raise SystemExit(f"缺少依赖压缩包输入：{path}")
+
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+    for path in inputs:
+        archive.write(path, arcname=path.name)
+PY
+    printf '    %s  %s（依赖压缩包）\n' "$(du -h "$zip_path" | cut -f1)" "$zip_name"
+}
+
 if [ "$MODE" = common ]; then
     # 通用包必须以 _all 结尾；明确排除 appdpi_ 核心包。APK 文件名由上面的
     # normalize_apk_name() 按元数据补成 <name>-<version>-noarch.apk。
@@ -223,4 +323,8 @@ else
 fi
 
 [ "$n" -gt 0 ] || { echo "没有产出任何包" >&2; exit 1; }
+if [ "$MODE" != common ]; then
+    echo "==> 打包 appdpi-lite 依赖压缩包"
+    package_lite_bundle
+fi
 echo "    共 $n 个包"
