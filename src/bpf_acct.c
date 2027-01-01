@@ -163,22 +163,61 @@ static int load_one_prog(const uint8_t *elf, size_t elf_len,
         }
     }
 
-    char vlog[4096];
-    vlog[0] = '\0';
     union bpf_attr attr;
     memset(&attr, 0, sizeof(attr));
     attr.prog_type = BPF_PROG_TYPE_SCHED_CLS;
     attr.insn_cnt = (uint32_t)(prog_sh->sh_size / sizeof(struct bpf_insn));
     attr.insns = (uint64_t)(uintptr_t)insns;
     attr.license = (uint64_t)(uintptr_t)"GPL";
-    attr.log_level = 1;
-    attr.log_size = sizeof(vlog);
-    attr.log_buf = (uint64_t)(uintptr_t)vlog;
 
+    /* 首次不带 verifier 日志：带 log_level=1 但日志缓冲不够时，内核会直接
+     * 用 -ENOSPC 拒绝加载（真机 4KB 缓冲实测），真实错误反而看不到。
+     * 失败后再用动态分配的 64KB 缓冲重试一次，取 verifier 日志末尾摘要。 */
     int fd = sys_bpf(BPF_PROG_LOAD, &attr, sizeof(attr));
     if (fd < 0) {
-        if (err && errlen)
-            snprintf(err, errlen, "BPF_PROG_LOAD 失败: %s", strerror(errno));
+        int first_errno = errno;
+        const size_t log_sz = 64 * 1024;
+        char *vlog = calloc(1, log_sz);
+        if (vlog) {
+            memset(&attr, 0, sizeof(attr));
+            attr.prog_type = BPF_PROG_TYPE_SCHED_CLS;
+            attr.insn_cnt = (uint32_t)(prog_sh->sh_size / sizeof(struct bpf_insn));
+            attr.insns = (uint64_t)(uintptr_t)insns;
+            attr.license = (uint64_t)(uintptr_t)"GPL";
+            attr.log_level = 1;
+            attr.log_size = log_sz;
+            attr.log_buf = (uint64_t)(uintptr_t)vlog;
+
+            fd = sys_bpf(BPF_PROG_LOAD, &attr, sizeof(attr));
+            if (fd < 0) {
+                int retry_errno = errno;
+                if (err && errlen) {
+                    const char *pfx = "BPF_PROG_LOAD 失败: ";
+                    size_t plen = strlen(pfx);
+                    size_t budget = errlen > plen ? errlen - plen - 1 : 0;
+                    size_t end = strnlen(vlog, log_sz);
+                    while (end > 0 && (unsigned char)vlog[end - 1] <= ' ')
+                        end--;
+                    size_t start = end > budget ? end - budget : 0;
+                    size_t n = end - start;
+                    char tail[240];
+                    if (n >= sizeof(tail))
+                        n = sizeof(tail) - 1;
+                    memcpy(tail, vlog + start, n);
+                    tail[n] = '\0';
+                    for (size_t i = 0; i < n; i++)
+                        if ((unsigned char)tail[i] < ' ')
+                            tail[i] = ' ';
+                    if (n)
+                        snprintf(err, errlen, "%s%s", pfx, tail);
+                    else
+                        snprintf(err, errlen, "%s%s", pfx, strerror(retry_errno));
+                }
+            }
+            free(vlog);
+        } else if (err && errlen) {
+            snprintf(err, errlen, "BPF_PROG_LOAD 失败: %s", strerror(first_errno));
+        }
     }
     free(insns);
     return fd;

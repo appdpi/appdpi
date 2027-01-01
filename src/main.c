@@ -13193,8 +13193,10 @@ int main(int argc, char **argv)
             LOGI("状态已由控制线程写入 %s", out_path);
     }
 
-    /* --out 写整份文档；否则维持 JSON Lines 打到 stdout */
-    if (out_path && !wrote_by_ctl) {
+    /* 离线 --pcap 回放：--out 写整份文档；否则维持 JSON Lines 打到 stdout。
+     * 在线模式的周期报告已经由控制线程写过，退出时不再写收尾快照，避免把
+     * 停机瞬间的残留数据覆盖进 status.json/devices.json/ips.json。 */
+    if (o.pcap_file && out_path && !wrote_by_ctl) {
         g_meta.flow_evict = cc.flow_evict;
         g_meta.flow_full = cc.flow_full;
         g_meta.pkts = cc.pkts;
