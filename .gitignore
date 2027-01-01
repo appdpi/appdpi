@@ -7,6 +7,7 @@
 *.o
 *.d
 !src/bpf/appdpi_tc.o
+!src/bpf/appdpi_acct.o
 # LuCI 的 acl.d/ 与 menu.d/ 是目录名，不是编译依赖文件；*.d 会误把这些文件忽略
 !openwrt/luci-app-appdpi/files/luci/acl.d/
 !openwrt/luci-app-appdpi/files/luci/menu.d/
