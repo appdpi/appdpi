@@ -412,7 +412,9 @@ return view.extend({
 		out.push(E('div', { 'class': 'cbi-section' }, [
 			aui.head(_('Settings'), null),
 			E('p', { 'class': 'cbi-section-descr' }, [
-				_('Engine parameters, geolocation libraries, blocking, storage and disk usage. Saving the engine parameters restarts the capture process and clears the statistics collected so far.')
+				lite
+					? _('Engine parameters, geolocation libraries, storage and disk usage. Saving the engine parameters restarts the capture process and clears the statistics collected so far.')
+					: _('Engine parameters, geolocation libraries, blocking, storage and disk usage. Saving the engine parameters restarts the capture process and clears the statistics collected so far.')
 			])
 		]));
 
@@ -555,7 +557,16 @@ return view.extend({
 					: it[1] === 'iface' ? _('Capture Interface')
 					: it[1] === 'timeout' ? _('Block Timeout (seconds)')
 					: it[1];
-				const row = field(label, el, it[3]);
+				/* lite 版没有阻断、限速、策略、对象库与时段，相关说明换成
+				 * 只描述识别与统计的口径；完整版文字保持原样。 */
+				const hint = (lite && it[0] === 'main' && it[1] === 'enabled')
+					? _('Uncheck to stop the capture process: nothing is identified or counted, and the overview page shows the service as disabled. Enabling it again restarts the process and all counters start from zero.')
+					: (lite && it[0] === 'main' && it[1] === 'medium_hookers')
+					? _('Enable medium-confidence signatures from the rule pack. Off by default: only high-confidence signatures are loaded. When on, more applications can be recognized, but these signatures were extracted with lower confidence and may attribute traffic to the wrong application. Some traffic currently counted under PCDN behaviour detection may also be named and drop out of that statistic. Takes effect after saving/reloading.')
+					: (lite && it[0] === 'persist' && it[1] === 'dir')
+					? _('Default: /etc/appdpi/state. History samples and other persistent data are written here. It must be on persistent storage.')
+					: it[3];
+				const row = field(label, el, hint);
 				byName[it[1]] = row;
 				rows.push(row);
 			});
@@ -594,7 +605,8 @@ return view.extend({
 		}
 
 		build(_('Storage and Data'),
-		      _('State and logs are best kept on persistent storage. In a memory-backed temporary directory such as /tmp they are lost on reboot.'),
+		      lite ? _('History samples are best kept on persistent storage. In a memory-backed temporary directory such as /tmp they are lost on reboot.')
+		           : _('State and logs are best kept on persistent storage. In a memory-backed temporary directory such as /tmp they are lost on reboot.'),
 		      STORE.filter(function (it) {
 			      /* lite 版没有流量日志，对应保留期、条数、目录与页面行数
 			       * 都不再渲染，避免留下面向已移除页面的空设置。 */
