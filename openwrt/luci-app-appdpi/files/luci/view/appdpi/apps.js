@@ -18,7 +18,6 @@
  */
 
 const APPS_PATH = '/usr/share/appdpi/apps.json';
-const STATUS_PATH = '/var/run/appdpi/status.json';
 /* 域名库是可选数据：文件不存在时整页不出现「域名库」这个标签，设置页也
  * 不出现对应开关（见 settings.js）。 */
 const URLPACK_PATH = '/etc/appdpi/appdpi.urlpack';
@@ -39,9 +38,10 @@ const TAB_CUSTOM = [ 'custom', _('Custom Signatures') ];
  * 打开页面不做无用的 IO，点谁读谁。
  */
 function openAppDetail(appId) {
-	return aui.readText(STATUS_PATH, { fs: fs }).then(function(raw) {
+	return aui.loadMeta(fs).then(function(raw) {
 		let doc = null;
-		try { doc = raw ? JSON.parse(raw) : null; } catch (e) { doc = null; }
+		try { doc = raw ? (typeof raw === 'object' ? raw : JSON.parse(raw)) : null; }
+		catch (e) { doc = null; }
 		if (!doc) {
 			aui.toast(E('p', {}, [
 				_('Cannot read the status file yet; the engine may still be starting.')
@@ -943,9 +943,13 @@ return view.extend({
 				return urlpackList().then(function(lib) {
 					if (!lib)
 						return null;
-					return aui.readText(STATUS_PATH, { fs: fs }).then(function(raw) {
+					return aui.loadMeta(fs).then(function(raw) {
 						let status = null;
-						try { status = raw ? JSON.parse(raw) : null; }
+						try {
+							status = raw
+								? (typeof raw === 'object' ? raw : JSON.parse(raw))
+								: null;
+						}
 						catch (e) { status = null; }
 						return { lib: lib, status: status };
 					});

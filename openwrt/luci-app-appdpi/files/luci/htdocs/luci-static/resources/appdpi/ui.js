@@ -229,26 +229,6 @@ function invalidatePaths() {
 	pathCache = null;
 }
 
-const STATUS_PATH = DEF_STATUS;
-const DEVICES_PATH = '/var/run/appdpi/devices.json';
-/* 按地址的明细单独一份：设备详情页按单个 IP 打开时用它。600 台设备
- * 带地址时这份约 97 KB，与 devices.json 分开才都留在 ubus 的单文件
- * 上限（262144 字节）内。 */
-const IPS_PATH = '/var/run/appdpi/ips.json';
-
-function parseDoc(raw) {
-	if (raw && typeof raw === 'object')
-		return raw;
-	if (!raw)
-		return null;
-	try {
-		return JSON.parse(raw);
-	}
-	catch (e) {
-		return null;
-	}
-}
-
 /* 读一份快照，最多等 2.5 秒。
  *
  * 快照是路过的数据：读不到就当没有，页面照常渲染并显示「服务未运行」。
@@ -268,46 +248,49 @@ function readDoc(io, path) {
 	]);
 }
 
-/* 一次读齐两份快照。
+/* 一次读齐整份快照。
  *
- * 引擎把设备段单独写成 devices.json：设备全量 + 各节 200 行放同一份文档会
- * 撞上 rpcd file.read 的 262144 字节上限（docs/architecture.md）。
- * 这里把 devices 注回 status 文档，消费方仍然只认 doc.devices 一个字段；
- * 旧引擎没有 devices.json 时回退读 status.json 自带的 devices。
+ * 状态文档改由 `appdpi snapshot` 按需从引擎内存（经 ctl.sock）生成：面板
+ * 不再读 status.json / devices.json / ips.json 三个文件，也不会读到跨一次
+ * 报告的半套数据。默认路径由引擎自己决定，只有 UCI 把输出改到别处时才
+ * 显式把 --output 传过去。
  *
- * devices_meta 是设备那份的 meta（seq/ts）。两份 seq 不一致说明读到的是跨
- * 一次报告的组合——判定留给调用方，这里只把两个事实都交出去。 */
+ * 失败（命令报错、超时、解析不出对象、服务未运行导致引擎回空对象）一律
+ * 返回 null，调用方按「没有数据」处理。 */
 function loadSnapshot(fsmod) {
 	/* 读哪一份文件系统由调用方给：视图各自注入 fs（测试里是桩），ui.js 里
 	 * 的模块级 fs 在测试环境里读不到任何东西。生产环境两者是同一个模块。 */
 	const io = fsmod || fs;
 	return paths().then(function (p) {
-		return Promise.all([
-			readDoc(io, p.status),
-			readDoc(io, p.devices),
-			readDoc(io, p.ips)
-		]);
-	}).then(function (r) {
-		const doc = parseDoc(r[0]) || {};
-		const dev = parseDoc(r[1]);
-		if (dev && Array.isArray(dev.devices))
-			doc.devices = dev.devices;
-		else if (!Array.isArray(doc.devices))
+		const argv = [ '/usr/bin/appdpi', 'snapshot' ];
+		if (p.status !== DEF_STATUS)
+			argv.push('--output', p.status);
+		return execJson(argv, { fs: io });
+	}).then(function (doc) {
+		if (!doc || typeof doc !== 'object' || Array.isArray(doc) ||
+		    !Object.keys(doc).length)
+			return null;
+		if (!Array.isArray(doc.devices))
 			doc.devices = [];
-		doc.devices_meta = (dev && dev.meta) || null;
-		/* ips 段现在单独成文；旧引擎把它写在 devices.json 里，两种都认，
-		 * 免得升级过程中页面短暂读不到按地址的明细。 */
-		const ips = parseDoc(r[2]);
-		if (ips && Array.isArray(ips.ips)) {
-			doc.ips = ips.ips;
-			doc.ips_meta = ips.meta || null;
-		} else if (dev && Array.isArray(dev.ips)) {
-			doc.ips = dev.ips;
-			doc.ips_meta = dev.meta || null;
-		} else if (!Array.isArray(doc.ips)) {
+		if (!Array.isArray(doc.ips))
 			doc.ips = [];
-			doc.ips_meta = null;
-		}
+		return doc;
+	});
+}
+
+/* 只取 meta 段，给只关心引擎状态（lite/规则库/域名库版本等）的页面用。
+ * 返回已解析的 `{ meta: ... }` 对象；失败或空对象返回 null。 */
+function loadMeta(fsmod) {
+	const io = fsmod || fs;
+	return paths().then(function (p) {
+		const argv = [ '/usr/bin/appdpi', 'snapshot', '--section', 'meta' ];
+		if (p.status !== DEF_STATUS)
+			argv.push('--output', p.status);
+		return execJson(argv, { fs: io });
+	}).then(function (doc) {
+		if (!doc || typeof doc !== 'object' || Array.isArray(doc) ||
+		    !Object.keys(doc).length)
+			return null;
 		return doc;
 	});
 }
@@ -4264,6 +4247,7 @@ return baseclass.extend({
 	ago: ago,
 	num: num,
 	loadSnapshot: loadSnapshot,
+	loadMeta: loadMeta,
 	/* 两个判据要跨页面共用：设备选择表靠 hasAddr 丢掉没有身份的行，
 	 * 在线用户/概览靠 isOnline 决定谁算在线 */
 	isOnline: isOnline,
