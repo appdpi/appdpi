@@ -160,6 +160,7 @@ static const char *g_logx_iface_name;
 #include <arpa/inet.h>
 
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/un.h>
@@ -4682,6 +4683,7 @@ struct fact_q_hit {
 
 struct fact_qsrv {
     int listen_fd;
+    int wake_fd;            /* eventfd：唤醒 poll 立即退出 */
     char path[512];
     pthread_t th;
     pthread_mutex_t lock;
@@ -5171,11 +5173,15 @@ static void *fact_q_thread(void *arg)
     pthread_sigmask(SIG_BLOCK, &pipe_set, NULL);
 
     while (!atomic_load_explicit(&s->stop, memory_order_acquire)) {
-        struct pollfd pfd;
-        pfd.fd = s->listen_fd;
-        pfd.events = POLLIN;
-        pfd.revents = 0;
-        int r = poll(&pfd, 1, 200);
+        struct pollfd pfd[2];
+        pfd[0].fd = s->listen_fd;
+        pfd[0].events = POLLIN;
+        pfd[0].revents = 0;
+        pfd[1].fd = s->wake_fd;
+        pfd[1].events = POLLIN;
+        pfd[1].revents = 0;
+        /* 无限阻塞：空闲时零唤醒，只有新连接或停线程的 eventfd 能叫醒 */
+        int r = poll(pfd, 2, -1);
         if (r < 0) {
             if (errno == EINTR)
                 continue;
@@ -5183,9 +5189,13 @@ static void *fact_q_thread(void *arg)
         }
         if (r == 0)
             continue;
-        if (pfd.revents & (POLLERR | POLLNVAL))
+        if (pfd[1].revents & POLLIN) {
+            uint64_t v;
+            (void)read(s->wake_fd, &v, sizeof(v));
+        }
+        if (pfd[0].revents & (POLLERR | POLLNVAL))
             break;
-        if (!(pfd.revents & POLLIN))
+        if (!(pfd[0].revents & POLLIN))
             continue;
         int fd = accept4(s->listen_fd, NULL, NULL, SOCK_CLOEXEC);
         if (fd < 0) {
@@ -5218,6 +5228,7 @@ static struct fact_qsrv *fact_q_start(const char *out_path, uint32_t cap)
     if (!s)
         return NULL;
     s->listen_fd = -1;
+    s->wake_fd = -1;
     s->cap = cap;
     atomic_init(&s->stop, 0);
     atomic_init(&s->client_fd, -1);
@@ -5263,6 +5274,14 @@ static struct fact_qsrv *fact_q_start(const char *out_path, uint32_t cap)
         goto fail;
     }
     s->listen_fd = fd;
+    s->wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (s->wake_fd < 0) {
+        LOGE("创建查询唤醒 eventfd 失败: %s", strerror(errno));
+        close(fd);
+        s->listen_fd = -1;
+        unlink(path);
+        goto fail;
+    }
     snprintf(s->path, sizeof(s->path), "%s", path);
     if (pthread_create(&s->th, NULL, fact_q_thread, s) != 0) {
         LOGE("创建查询线程失败");
@@ -5275,6 +5294,8 @@ static struct fact_qsrv *fact_q_start(const char *out_path, uint32_t cap)
     return s;
 
 fail:
+    if (s->wake_fd >= 0)
+        close(s->wake_fd);
     free(s->rows);
     free(s->hits);
     free(s->out);
@@ -5288,12 +5309,18 @@ static void fact_q_stop(struct fact_qsrv *s)
     if (!s)
         return;
     atomic_store_explicit(&s->stop, 1, memory_order_release);
+    if (s->wake_fd >= 0) {
+        uint64_t one = 1;
+        (void)write(s->wake_fd, &one, sizeof(one));
+    }
     int cfd = atomic_load(&s->client_fd);
     if (cfd >= 0)
         shutdown(cfd, SHUT_RDWR);
     pthread_join(s->th, NULL);
     if (s->listen_fd >= 0)
         close(s->listen_fd);
+    if (s->wake_fd >= 0)
+        close(s->wake_fd);
     unlink(s->path);
     pthread_mutex_destroy(&s->lock);
     free(s->rows);

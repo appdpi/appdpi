@@ -23,6 +23,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <errno.h>
+#include <limits.h>
+#include <poll.h>
+#include <sys/eventfd.h>
 
 #define DNS_PENDING_SLOTS 512
 #define DNS_TIMEOUT_MS 3000
@@ -1858,12 +1862,21 @@ static void pcap_cb(u_char *user, const struct pcap_pkthdr *h, const u_char *byt
 
 static struct collector *g_cur;
 
+/* 信号唤醒用 eventfd：空闲时主循环阻塞在 poll() 上，只有靠它才能在
+ * 收到 SIGHUP/SIGINT/SIGTERM/SIGALRM 后立刻醒来。信号处理器里只做
+ * async-signal-safe 的 write，避免信号落在"检查标志"与"poll"之间的竞态。 */
+static int g_sig_efd = -1;
+
 /* SIGHUP 只置标志，真正的重载在主循环里做：信号处理器里不能分配内存，
  * 而重载策略要 malloc */
 static volatile sig_atomic_t g_reload;
 
 static void on_signal(int sig)
 {
+    if (g_sig_efd >= 0) {
+        uint64_t v = 1;
+        (void)write(g_sig_efd, &v, sizeof(v));
+    }
     if (sig == SIGHUP) {
         g_reload = 1;
         return;
@@ -1991,11 +2004,12 @@ int collector_run(struct collector *c)
         if (rc == PCAP_ERROR)
             LOGE("pcap_loop: %s", pcap_geterr(c->pcap));
     } else {
-        /* 非阻塞读 + 退避休眠。pcap_set_timeout 设的块超时在部分设备上
+        /* 非阻塞读 + 事件驱动等待。pcap_set_timeout 设的块超时在部分设备上
          * 并不触发（loopback 上实测：完全空闲时 dispatch 一次都不返回），
          * 后果是改完策略点保存要等到下一个包才重载、面板快照也停更。
-         * 非阻塞后空读一次就回到下面的重载与报告，休眠从 2ms 退避到
-         * 50ms——空闲时每秒只醒 20 次，有流量时一次都不睡。 */
+         * 非阻塞后空读一次就回到下面的重载与报告；空闲时用 poll() 同时
+         * 等抓包 fd、信号 eventfd 与下一个定时事件，不再固定轮询。
+         * 信号 eventfd 让 SIGHUP/SIGINT 能立刻打断等待。 */
         {
             char eb[PCAP_ERRBUF_SIZE];
 
@@ -2003,26 +2017,84 @@ int collector_run(struct collector *c)
             if (pcap_setnonblock(c->pcap, 1, eb) != 0)
                 LOGW("切非阻塞读失败，空闲时重载会延迟：%s", eb);
         }
+        g_sig_efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+        if (g_sig_efd < 0)
+            LOGW("创建信号唤醒 eventfd 失败，空闲等待退化为定时轮询: %s",
+                 strerror(errno));
+        /* 在线抓包的 selectable fd：poll 等它可读说明有包，醒来直接 dispatch */
+        int pfd_pcap = pcap_get_selectable_fd(c->pcap);
         int idle_us = 2000;
         c->last_report = appdpi_mono_ms();
         while (!c->stop) {
-            /* 每批最多 128 个包就返回一次，否则高流量下 pcap_dispatch(-1)
-             * 会一直读到超时才回来，周期报告和老化都得不到执行机会。
-             * 返回值 -2 是 pcap_breakloop 打断（SIGHUP/SIGTERM 路径），
-             * 不是错误，别当失败处理。 */
+            /* 每批最多 512 个包就返回一次，减少高吞吐下的循环取时开销；
+             * 否则 pcap_dispatch(-1) 会一直读到超时才回来，周期报告和老化
+             * 都得不到执行机会。返回值 -2 是 pcap_breakloop 打断
+             * （SIGHUP/SIGTERM 路径），不是错误，别当失败处理。 */
             if (c->loop_fn)
                 c->loop_fn(c->loop_ud);
-            rc = pcap_dispatch(c->pcap, 128, pcap_cb, (u_char *)c);
+            rc = pcap_dispatch(c->pcap, 512, pcap_cb, (u_char *)c);
             if (rc == PCAP_ERROR) {
                 LOGE("pcap_dispatch: %s", pcap_geterr(c->pcap));
                 break;
             }
-            if (rc > 0)
+            if (rc > 0) {
                 idle_us = 2000;
-            else if (rc == 0) {
-                usleep((useconds_t)idle_us);
-                if (idle_us < 50000)
-                    idle_us += 2000;
+            } else if (rc == 0 && !c->stop && !g_reload) {
+                if (pfd_pcap >= 0) {
+                    /* 距离下一个定时事件还有多少毫秒：两者皆无则一直等，
+                     * 到期或过期就不阻塞（0）。 */
+                    int timeout_ms = -1;
+                    if (c->tick_fn || (c->o.report_s > 0 && c->report_fn)) {
+                        int64_t now = appdpi_mono_ms();
+                        int64_t wait = INT64_MAX;
+
+                        if (c->tick_fn) {
+                            int64_t rem = c->last_tick + 200 - now;
+                            if (rem < wait)
+                                wait = rem;
+                        }
+                        if (c->o.report_s > 0 && c->report_fn) {
+                            int64_t rem = c->last_report +
+                                          (int64_t)c->o.report_s * 1000 - now;
+                            if (rem < wait)
+                                wait = rem;
+                        }
+                        if (wait <= 0)
+                            timeout_ms = 0;
+                        else if (wait > INT_MAX)
+                            timeout_ms = INT_MAX;
+                        else
+                            timeout_ms = (int)wait;
+                    }
+                    struct pollfd pfds[2];
+                    nfds_t nfds = 0;
+
+                    pfds[nfds].fd = pfd_pcap;
+                    pfds[nfds].events = POLLIN;
+                    pfds[nfds].revents = 0;
+                    nfds++;
+                    if (g_sig_efd >= 0) {
+                        pfds[nfds].fd = g_sig_efd;
+                        pfds[nfds].events = POLLIN;
+                        pfds[nfds].revents = 0;
+                        nfds++;
+                    } else if (timeout_ms < 0 || timeout_ms > 200) {
+                        /* 没有 eventfd 时信号唤不醒 poll，最多睡 200ms
+                         * 回来看一次标志，作为退化路径 */
+                        timeout_ms = 200;
+                    }
+                    /* EINTR 说明有信号，直接回到循环顶部检查标志 */
+                    if (poll(pfds, nfds, timeout_ms) > 0 && nfds > 1 &&
+                        (pfds[1].revents & POLLIN)) {
+                        uint64_t v;
+                        (void)read(g_sig_efd, &v, sizeof(v));
+                    }
+                } else {
+                    /* 平台不提供 selectable fd，保留退避休眠兜底 */
+                    usleep((useconds_t)idle_us);
+                    if (idle_us < 50000)
+                        idle_us += 2000;
+                }
             }
             /* 从这里到下一次 dispatch 是采集线程"不在收包"的那一段：
              * 重载、200 ms tick、周期报告全在里面。8 MB 环在 2.5G 上只能
@@ -2063,6 +2135,10 @@ int collector_run(struct collector *c)
                 if (gap > 0 && (uint64_t)gap > c->cnt.max_gap_us)
                     c->cnt.max_gap_us = (uint64_t)gap;
             }
+        }
+        if (g_sig_efd >= 0) {
+            close(g_sig_efd);
+            g_sig_efd = -1;
         }
     }
 
