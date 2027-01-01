@@ -375,9 +375,11 @@ return view.extend({
 		/* 数据时间用引擎写入快照的时刻（meta.ts），不是文件的 mtime：
 		 * 读文件这个动作本身会刷新 mtime，那不代表数据是哪一刻的 */
 		add(_('Data time'), meta.ts ? aui.fmtStamp(meta.ts) : '');
-		/* 规则数是 0 也要画：那说明规则库没加载，0 本身就是要看的信息 */
-		add(_('Rules'), (meta.rules === undefined || meta.rules === null)
-			? '' : String(meta.rules));
+		/* 采集模式：完整版挂上 eBPF 旁路后显示「eBPF 旁路」，其余情况
+		 * （含 Lite 版与自动回退）显示 libpcap。规则数不再在这栏显示，
+		 * 规则库没加载的告警仍在设置页摘要里。 */
+		add(_('Capture Mode'), meta.acct_mode === 'ebpf'
+			? _('eBPF Bypass') : 'libpcap');
 		/* 构建标识：排查「设备上跑的是哪一版」时只有它说了算，版本号与文件
 		 * 时间戳都不可靠。字段缺失时写「未知」，不留空格子 */
 		add(_('Build'), meta.build ? String(meta.build) : _('Unknown'));

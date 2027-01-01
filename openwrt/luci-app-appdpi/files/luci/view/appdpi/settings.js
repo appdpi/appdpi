@@ -82,6 +82,8 @@ const ENGINE = [
 	/* 中置信特征多流共识门控：只在中置信特征开启时有意义，因此默认隐藏，
 	 * 由下方绑定 medium_hookers 的 change 事件实时显隐（完整版与 lite 版一致）。 */
 	[ 'main', 'medium_consensus', '1', _('Require multiple flows to the same peer and port within 120 s to match the same medium-confidence signature before attributing traffic, reducing false positives.'), false, null, 'bool' ],
+	/* eBPF 旁路计量：完整版专属，Lite 版在下方 engineSpec 里过滤掉。 */
+	[ 'main', 'ebpf_acct', '1', _('Use read-only TCX eBPF accounting bypass for classified flows to reduce CPU usage at high throughput. Automatically falls back to libpcap if unsupported; turn off to force libpcap.'), false, null, 'bool' ],
 	/* 域名库补判：只在库文件存在时才出现（渲染前按 fs.stat 过滤）。
 	 * 默认开着——装了域名库就是想用它补判，关掉是例外而不是常态。 */
 	[ 'main', 'url_lib', '1', _('When on, the domain library supplements the signature library when no application is identified, raising the recognition rate. Matching is by main-domain suffix, so accuracy is limited and traffic may be attributed incorrectly.'), false, null, 'bool' ],
@@ -551,6 +553,7 @@ return view.extend({
 					: it[1] === 'linklocal' ? _('Show fe80:: Addresses')
 					: it[1] === 'medium_hookers' ? _('Enable Medium-Confidence Signatures')
 					: it[1] === 'medium_consensus' ? _('Multi-Flow Consensus Guard')
+					: it[1] === 'ebpf_acct' ? _('eBPF Accounting Bypass')
 					: it[1] === 'url_lib' ? _('Enable Domain Library')
 					: it[1] === 'iface' ? _('Capture Interface')
 					: it[1] === 'timeout' ? _('Block Timeout (seconds)')
@@ -585,6 +588,9 @@ return view.extend({
 		 * 不需要再手调；配置与命令行仍保留它们。 */
 		const engineSpec = ENGINE.filter(function (it) {
 			if (it[1] === 'max_flows' || it[1] === 'idle')
+				return false;
+			/* eBPF 旁路只有完整版有，Lite 版不渲染这一项。 */
+			if (lite && it[1] === 'ebpf_acct')
 				return false;
 			return it[1] !== 'url_lib' || !!(data && data.urlLib);
 		});

@@ -178,6 +178,11 @@ static int g_medium_hookers;
 /* 中置信特征多流共识门控：默认开启。开启时单条流命中中置信特征先记录、
  * 不采纳，等 120 秒内另一条流确认；关闭后恢复一次命中即采纳。 */
 static int g_medium_consensus = 1;
+/* eBPF 旁路计量开关：完整版默认开启，--ebpf-acct=0 或配置 ebpf-acct = 0
+ * 可关闭；Lite 版没有 eBPF 旁路，始终走 libpcap（编译时不定义此变量）。 */
+#ifndef APPDFI_LITE
+static int g_ebpf_acct = 1;
+#endif
 /* 在线判定的两道门（秒）：60 秒内有流量才算"在用"，连续 180 秒没流量才
  * 转离线。中间维持上一次的状态——单阈值会把"两包间隔 61 秒"的设备判成
  * 每分钟上下线一次（真机上确实有这样的 PC）。 */
@@ -280,6 +285,9 @@ static void usage(const char *prog)
             "  --medium-consensus[=0|1]  中置信特征多流共识门控（默认 1）。\n"
             "                     1=同一对端/端口/协议在 120 秒内被另一条流再次\n"
             "                     命中同一中置信特征后才采纳；0=单次命中即采纳\n"
+            "  --ebpf-acct[=0|1]  eBPF 旁路计量开关（完整版默认 1）。\n"
+            "                     1=已分类流走只读 eBPF 旁路统计，挂载失败自动\n"
+            "                     回退 libpcap；0=强制 libpcap。Lite 版始终用 libpcap\n"
             "  --leases <文件>    DHCP 租约（默认 /tmp/dhcp.leases 与 /etc/dhcp.leases）\n"
             "  --geoip <xdb>      地理库，给对端 IP 附上位置（可选）\n"
             "  --urlpack <库>     域名库（appdpi.urlpack），规则库判不出应用时\n"
@@ -431,6 +439,24 @@ static int parse_args(int argc, char **argv, struct collector_opts *o,
                 return -1;
             }
             g_medium_consensus = (!val || !strcmp(val, "1")) ? 1 : 0;
+            continue;
+        }
+        /* 与 medium-consensus 同样的可选取值布尔项。Lite 版也接受并校验
+         * 该参数，只是编译时忽略赋值，采集模式始终报告 pcap。 */
+        if (!strcmp(a, "--ebpf-acct") || !strncmp(a, "--ebpf-acct=", 12)) {
+            const char *eq = strchr(a, '=');
+            const char *val = eq ? eq + 1 : NULL;
+            if (!val && v && (!strcmp(v, "0") || !strcmp(v, "1"))) {
+                val = v;
+                i++;
+            }
+            if (val && strcmp(val, "0") && strcmp(val, "1")) {
+                fprintf(stderr, "--ebpf-acct 取值只能是 0 或 1: %s\n", val);
+                return -1;
+            }
+#ifndef APPDFI_LITE
+            g_ebpf_acct = (!val || !strcmp(val, "1")) ? 1 : 0;
+#endif
             continue;
         }
         int needs_value = !strcmp(a, "--iface") || !strcmp(a, "--pcap") ||
@@ -889,10 +915,10 @@ static int cfg_emit_line(struct cfg_args *out, char *line,
         return -1;
     }
 
-    /* medium-consensus 默认开启，因此关闭（0）也必须展开成显式参数；通用
-     * 无值布尔项的策略是「关掉就跳过」，在这里不适用。统一展开成带等号
-     * 的 --medium-consensus=0/1，保证后续行与命令行可覆盖。 */
-    if (!strcmp(norm, "--medium-consensus")) {
+    /* medium-consensus 与 ebpf-acct 默认开启，因此关闭（0）也必须展开成
+     * 显式参数；通用无值布尔项的策略是「关掉就跳过」，在这里不适用。
+     * 统一展开成带等号的 --key=0/1，保证后续行与命令行可覆盖。 */
+    if (!strcmp(norm, "--medium-consensus") || !strcmp(norm, "--ebpf-acct")) {
         int on = 1;
 
         if (val && *val) {
@@ -2325,6 +2351,7 @@ struct doc_meta {
     const char *pcap_file;
     const char *rulepack;
     const char *rule_version;   /* 规则包 [meta] source_version */
+    const char *acct_mode;      /* 采集模式："pcap" 或 "ebpf" */
     unsigned rules;
     int64_t start_ms;
     uint64_t flow_evict;   /* 流表满时淘汰的旧流，每次出快照前刷新 */
@@ -2365,7 +2392,10 @@ static unsigned long self_rss_kb(void)
     return resident * (unsigned long)page / 1024UL;
 }
 
-static struct doc_meta g_meta;
+static struct doc_meta g_meta = {
+    /* 默认走 libpcap；阶段 4.2 在完整版挂载 eBPF 旁路成功后改为 "ebpf"。 */
+    .acct_mode = "pcap",
+};
 
 /* 控制面线程（--async-ctl 打开时才存在）。采集线程只发布快照、入队执行
  * 请求；报告写出与执行下发在控制线程里跑。NULL 表示走老路径。 */
@@ -5658,6 +5688,8 @@ static void report_meta_object(FILE *f, struct stats *st, uint64_t seq,
     jsonq_puts(f, g_meta.iface);
     fprintf(f, ",\"rulepack\":");
     jsonq_puts(f, g_meta.rulepack);
+    fprintf(f, ",\"acct_mode\":");
+    jsonq_puts(f, g_meta.acct_mode ? g_meta.acct_mode : "pcap");
     if (g_meta.rule_version) {
         fprintf(f, ",\"rule_version\":");
         jsonq_puts(f, g_meta.rule_version);

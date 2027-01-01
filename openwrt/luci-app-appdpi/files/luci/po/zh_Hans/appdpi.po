@@ -2698,3 +2698,16 @@ msgstr "读取不到自定义应用列表，未导入任何内容。"
 
 msgid "The same name appears more than once in the file."
 msgstr "文件里出现了重复的应用名。"
+
+
+msgid "Capture Mode"
+msgstr "采集模式"
+
+msgid "eBPF Bypass"
+msgstr "eBPF 旁路"
+
+msgid "eBPF Accounting Bypass"
+msgstr "eBPF 旁路统计"
+
+msgid "Use read-only TCX eBPF accounting bypass for classified flows to reduce CPU usage at high throughput. Automatically falls back to libpcap if unsupported; turn off to force libpcap."
+msgstr "对已分类的流使用只读 TCX eBPF 旁路统计，降低高吞吐时的 CPU 占用。不支持时自动回退到 libpcap；关闭则强制使用 libpcap。"
