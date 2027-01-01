@@ -17,29 +17,18 @@
  * 单独放模块而不是继续做一页：设置项散在好几个页面里，用户找不到也就改不了。
  */
 
-/* 数据包版本查询脚本与引擎二进制。脚本一律用 /bin/sh 包裹，不要直接
- * exec：rpcd 直接执行带 shebang 的脚本比显式 sh 慢近 4 秒，期间工作线程被
- * 这个子进程占着，其它页面的 ubus 调用全部排队，整个 LuCI 切换菜单要等一
- * 两秒；ELF 没有这个问题，所以 /usr/bin/appdpi 仍然直呼。 */
-const DATA_UPDATE = '/usr/lib/appdpi/data-update.sh';
-const APPDFI_BIN = '/usr/bin/appdpi';
-
 /* 库清单直接内置在模块里，打开设置页不再 fork update-geoip.sh -l。
- * 字段与脚本里的 db_pkg()/db_file()/db_size()/db_what() 一一对应，
- * 脚本里加库时要同步改这里；pkg 用来从数据包版本表里找真实版本号。 */
+ * 字段与脚本里的 db_file()/db_size()/db_what() 一一对应，
+ * 脚本里加库时要同步改这里。 */
 const BUILTIN_DBS = [
 	{ key: 'ip2region_v4', size: '约 11MB',
-	  desc: '全球 IPv4，中英混合，Apache-2.0',
-	  pkg: 'appdpi-geoip-ip2region-v4' },
+	  desc: '全球 IPv4，中英混合，Apache-2.0' },
 	{ key: 'ip2region_v6', size: '约 37MB',
-	  desc: '全球 IPv6，中英混合，Apache-2.0',
-	  pkg: 'appdpi-geoip-ip2region-v6' },
+	  desc: '全球 IPv6，中英混合，Apache-2.0' },
 	{ key: 'qqwry', size: '约 27MB',
-	  desc: '国内 IPv4 更细，GBK，免费',
-	  pkg: 'appdpi-geoip-qqwry' },
+	  desc: '国内 IPv4 更细，GBK，免费' },
 	{ key: 'zxipv6wry', size: '约 2.6MB',
-	  desc: 'ZX IPv6 库，IPv6 归属最细',
-	  pkg: 'appdpi-geoip-zxipv6wry' }
+	  desc: 'ZX IPv6 库，IPv6 归属最细' }
 ];
 
 /* 库名 → 文件名。与 update-geoip.sh 的 db_file() 一一对应，
@@ -52,109 +41,37 @@ const DB_FILES = {
 };
 const DB_DIR = '/etc/appdpi/geoip';
 
-/* 超过 ms 没结果就返回 fallback：个别固件上命令会挂着，不能让设置页
- * 一直等它。 */
-function withTimeout(promise, ms, fallback) {
-	return Promise.race([
-		promise,
-		new Promise(function (res) {
-			setTimeout(function () { res(fallback); }, ms);
-		})
-	]);
-}
-
-/* 解析 `data-update.sh --versions` 的「包名<TAB>版本号」输出。 */
-function parsePkgVersions(stdout) {
-	const out = {};
-	const lines = (stdout || '').split('\n');
-	for (let i = 0; i < lines.length; i++) {
-		const m = /^([^\t]+)\t(.+)$/.exec(lines[i]);
-		if (m)
-			out[m[1].trim()] = m[2].trim();
-	}
-	return out;
-}
-
-/* 从 `appdpi geoip --info` 输出里取内嵌版本行（如 qqwry 的发布日期）。 */
-function parseInfoVersion(stdout) {
-	const m = /(?:^|\n)\s*version:\s*(\S[^\r\n]*)/.exec(stdout || '');
-	return m ? m[1].trim() : null;
-}
-
 function load() {
-	/* 4 个库的 stat、包版本查询与 qqwry 内嵌版本各自有 1.5 秒兜底；整段
-	 * 仍保留 2.5 秒上限——任何一步在个别固件上卡住都不该把整个设置页拖死 */
-	return Promise.race([load_( ), new Promise(function (res) {
-		setTimeout(function () { res({ dbs: [], pkgVersions: {} }); }, 2500);
-	})]);
-}
-
-function load_() {
+	/* 4 个库文件并发 stat：装没装得看盘上；2.5 秒内没回来就不拖死设置页 */
 	const dbs = BUILTIN_DBS.map(function (b) {
 		return {
 			key: b.key,
 			size: b.size,
 			desc: b.desc,
-			pkg: b.pkg,
 			path: DB_DIR + '/' + (DB_FILES[b.key] || (b.key + '.xdb')),
 			installed: false,
 			bytes: 0
 		};
 	});
 
-	/* 4 个库文件并发 stat：装没装得看盘上。 */
-	const statPs = dbs.map(function (d) {
-		return L.resolveDefault(fs.stat(d.path), null)
-			.then(function (st) {
-				d.installed = !!st;
-				d.bytes = st ? st.size : 0;
-				return d;
-			});
-	});
-
-	/* 包版本表并发查：脚本只读已安装包清单，零网络零写盘。命令失败或
-	 * 超时按空表处理，不能影响库清单本身。 */
-	const versionsP = withTimeout(
-		L.resolveDefault(fs.exec('/bin/sh', [ DATA_UPDATE, '--versions' ]), null)
-			.then(function (res) {
-				return (res && res.code === 0 && res.stdout)
-					? parsePkgVersions(res.stdout) : {};
-			}),
-		1500, {});
-
-	/* qqwry 文件装着时再问引擎要内嵌的发布日期（如 2026-...）；
-	 * 取不到时由数据包版本号兜底。 */
-	let qidx = -1;
-	for (let i = 0; i < dbs.length; i++) {
-		if (dbs[i].key === 'qqwry') {
-			qidx = i;
-			break;
-		}
-	}
-	const qqwryVerP = (qidx >= 0 ? statPs[qidx] : Promise.resolve(null))
-		.then(function (d) {
-			if (!d || !d.installed)
-				return null;
-			return withTimeout(
-				L.resolveDefault(fs.exec(APPDFI_BIN,
-					[ 'geoip', '--db', d.path, '--info' ]), null)
-					.then(function (res) {
-						return (res && res.code === 0)
-							? parseInfoVersion(res.stdout) : null;
-					}),
-				1500, null);
-		});
-
-	return Promise.all([
-		L.resolveDefault(uci.load('appdpi'), null),
-		Promise.all(statPs),
-		versionsP,
-		qqwryVerP
-	]).then(function (r) {
-		if (qidx >= 0 && r[3])
-			dbs[qidx].version = r[3];
-		return { uci: r[0], dbs: dbs, pkgVersions: r[2] || {} };
-	});
+	return Promise.race([
+		Promise.all([
+			L.resolveDefault(uci.load('appdpi'), null),
+			Promise.all(dbs.map(function (d) {
+				return L.resolveDefault(fs.stat(d.path), null)
+					.then(function (st) {
+						d.installed = !!st;
+						d.bytes = st ? st.size : 0;
+						return d;
+					});
+			}))
+		]).then(function (r) {
+			return { uci: r[0], dbs: dbs };
+		}),
+		new Promise(function (res) {
+			setTimeout(function () { res({ dbs: [], uci: null }); }, 2500);
+		})
+	]);
 }
 
 function get(name, dflt) {
@@ -311,14 +228,9 @@ function render(data) {
 			}, [ '▼' ])
 		]);
 
-		/* 版本优先用库内嵌的真实版本（qqwry 的发布日期），没有就退回对应
-		 * 数据包的安装版本号；都取不到就不加后缀。 */
-		const ver = d.version ||
-			(data && data.pkgVersions && data.pkgVersions[d.pkg]) || '';
 		const status = d.installed
 			? _('Installed') + (d.bytes
 				? '（' + aui.fmtBytes(d.bytes) + '）' : '')
-				+ (ver ? ' · ' + ver : '')
 			: _('Not installed');
 
 		return E('tr', { 'class': 'tr' }, [

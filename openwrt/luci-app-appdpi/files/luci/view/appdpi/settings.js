@@ -421,8 +421,7 @@ return view.extend({
 		 * 运行时间、规则库版本、规则数、构建标识、包量、吞吐与内存占用都
 		 * 在概览页的「引擎」一节——那些是排障时最先要看的数，跟概览的
 		 * 七块磁贴放在一起才对路；两页各写一份迟早一处改一处漏。
-		 * 下面四条告警是这里真正要看的，正常时一个字都不显示；
-		 * 数据包真实版本（CDN / OUI）也在这里顺带补充展示。 */
+		 * 下面四条告警是这里真正要看的，正常时一个字都不显示。 */
 		const sum = [];
 		const doc = parseStatusDoc(data && data.raw) || {};
 		const meta = doc.meta || {};
@@ -443,17 +442,6 @@ return view.extend({
 				sum.push(E('p', {}, [ _('There are') + ' ' + meta.dev_app_overflow + ' ' +
 					_('device application records beyond capacity.') ]));
 		}
-
-		/* 数据包版本号即数据日期：CDN 与 OUI 库随包升级，设置页顺带
-		 * 展示已安装的版本。完整版与 Lite 版都走同一条数据通路。 */
-		const pkgVers = (data && data.geo && data.geo.pkgVersions) || {};
-		const dbVers = [];
-		if (pkgVers['appdpi-cdn'])
-			dbVers.push(_('CDN Library') + '：' + pkgVers['appdpi-cdn']);
-		if (pkgVers['appdpi-oui'])
-			dbVers.push(_('OUI Vendor Library') + '：' + pkgVers['appdpi-oui']);
-		if (dbVers.length)
-			sum.push(E('p', {}, [ dbVers.join(' · ') ]));
 
 		/* 设备数/流表淘汰这两行与它们的说明文字已经去掉：数都在概览页，
 		 * 这里只留"真出问题时才出现"的那四条告警，全都没有时整段不渲染 */
