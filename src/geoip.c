@@ -1245,6 +1245,41 @@ int geoip_lookup(const struct geoip_db *db, const uint8_t *ip,
     return -1;
 }
 
+/* 数据源内嵌的版本串。目前只有纯真 qqwry 有：库格式把发布信息放在
+ * 255.255.255.255 的末条记录里，geoip_lookup 按业务语义把该地址过滤掉，
+ * 所以这里直接查索引末条再解析，绕过那层过滤。其他格式返回 -1。 */
+int geoip_db_version(const struct geoip_db *db, char *out, size_t cap)
+{
+    struct wry_rd wr;
+    struct geoip_region r;
+    const char *ver;
+    uint32_t off;
+
+    if (out && cap)
+        out[0] = '\0';
+    if (!db || !out || cap == 0 || db->format != GEOIP_FMT_QQWRY)
+        return -1;
+
+    off = wry_search(db, 0xffffffffu);
+    if (off == 0 || (size_t)off + 4 > db->len)
+        return -1;
+
+    geoip_region_reset(&r);
+    wr.d = db->base;
+    wr.len = db->len;
+    wr.i = off + 4; /* 与 geoip_lookup 一样跳过结束 IP */
+    wr.l = wr.i;
+    wry_parse(&wr, 0, &r, 0);
+
+    /* 纯真库不同版本的版本串落位不完全一致：城市（区域串）优先，
+     * 没有时再用国家串。 */
+    ver = r.city[0] ? r.city : r.country;
+    if (!ver[0])
+        return -1;
+    snprintf(out, cap, "%s", ver);
+    return out[0] ? 0 : -1;
+}
+
 uint32_t geoip_created_at(const struct geoip_db *db)
 {
     return db ? db->created_at : 0;

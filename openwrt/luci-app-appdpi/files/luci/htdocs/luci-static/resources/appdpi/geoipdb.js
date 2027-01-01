@@ -17,17 +17,30 @@
  * 单独放模块而不是继续做一页：设置项散在好几个页面里，用户找不到也就改不了。
  */
 
-const UPD = '/usr/lib/appdpi/update-geoip.sh';
+/* 数据包版本查询脚本与引擎二进制。脚本一律用 /bin/sh 包裹，不要直接
+ * exec：rpcd 直接执行带 shebang 的脚本比显式 sh 慢近 4 秒，期间工作线程被
+ * 这个子进程占着，其它页面的 ubus 调用全部排队，整个 LuCI 切换菜单要等一
+ * 两秒；ELF 没有这个问题，所以 /usr/bin/appdpi 仍然直呼。 */
+const DATA_UPDATE = '/usr/lib/appdpi/data-update.sh';
+const APPDFI_BIN = '/usr/bin/appdpi';
 
-/* 一律用 /bin/sh 包裹脚本，不要直接 exec 脚本文件。
- *
- * rpcd 直接执行带 shebang 的脚本要比显式 sh 慢近 4 秒（实测 update-geoip.sh
- * 的 -s/-l 为 3.8s vs 0.00s），期间 rpcd 的工作线程一直被这个子进程占着，
- * 其它页面的 ubus 调用全部排队——表现是整个 LuCI 切换菜单要等一两秒。
- * ELF 没有这个问题，所以 /usr/bin/appdpi 仍然直呼。 */
-function runUpd(args) {
-	return fs.exec('/bin/sh', [ UPD ].concat(args));
-}
+/* 库清单直接内置在模块里，打开设置页不再 fork update-geoip.sh -l。
+ * 字段与脚本里的 db_pkg()/db_file()/db_size()/db_what() 一一对应，
+ * 脚本里加库时要同步改这里；pkg 用来从数据包版本表里找真实版本号。 */
+const BUILTIN_DBS = [
+	{ key: 'ip2region_v4', size: '约 11MB',
+	  desc: '全球 IPv4，中英混合，Apache-2.0',
+	  pkg: 'appdpi-geoip-ip2region-v4' },
+	{ key: 'ip2region_v6', size: '约 37MB',
+	  desc: '全球 IPv6，中英混合，Apache-2.0',
+	  pkg: 'appdpi-geoip-ip2region-v6' },
+	{ key: 'qqwry', size: '约 27MB',
+	  desc: '国内 IPv4 更细，GBK，免费',
+	  pkg: 'appdpi-geoip-qqwry' },
+	{ key: 'zxipv6wry', size: '约 2.6MB',
+	  desc: 'ZX IPv6 库，IPv6 归属最细',
+	  pkg: 'appdpi-geoip-zxipv6wry' }
+];
 
 /* 库名 → 文件名。与 update-geoip.sh 的 db_file() 一一对应，
  * 脚本里加库时要同步改这里，否则清单里那行显示不出路径。 */
@@ -39,74 +52,108 @@ const DB_FILES = {
 };
 const DB_DIR = '/etc/appdpi/geoip';
 
-/* 解析 `update-geoip.sh -l` 的输出。
- *
- * 脚本用 **TAB** 分列，不是空格对齐。早先按「两段以上空白」切列，碰上体积栏
- * 里有空格就切错：zxipv6wry 的体积是「约 2.6MB（下载 570KB）」，带一个空格，
- * 按空白切会把这一栏拆成两截，体积列变空、说明列吃掉前半段。宽度对齐本身也
- * 不可靠——printf 的 %-10s 按字符补位，汉字和括号一多就对不上。
- *
- * 老脚本（空格对齐那批）留一条兜底分支，免得升级面板后不升脚本就看不到库。
- *
- * 空行之后是「默认只装 ip2region_v4…」这类说明，不是库；表头也过不了
- * 「小写标识符」这一关。 */
-function parseDbList(stdout) {
-	const out = [];
+/* 超过 ms 没结果就返回 fallback：个别固件上命令会挂着，不能让设置页
+ * 一直等它。 */
+function withTimeout(promise, ms, fallback) {
+	return Promise.race([
+		promise,
+		new Promise(function (res) {
+			setTimeout(function () { res(fallback); }, ms);
+		})
+	]);
+}
+
+/* 解析 `data-update.sh --versions` 的「包名<TAB>版本号」输出。 */
+function parsePkgVersions(stdout) {
+	const out = {};
 	const lines = (stdout || '').split('\n');
 	for (let i = 0; i < lines.length; i++) {
-		const raw = lines[i];
-		if (!raw.trim())
-			break;
-		const f = raw.split('\t');
-		let key, size, desc;
-		if (f.length >= 3) {
-			key = f[0].trim();
-			size = f[1].trim();
-			desc = f[2].trim();
-		} else {
-			const m = /^(\S+)\s{2,}(.+?)\s{2,}(.+)$/.exec(raw);
-			if (!m)
-				continue;
-			key = m[1];
-			size = m[2].trim();
-			desc = m[3].trim();
-		}
-		/* 库名是脚本里的小写标识符；表头与说明行都过不了这一关 */
-		if (!/^[a-z][a-z0-9_]*$/.test(key))
-			continue;
-		out.push({ key: key, size: size, desc: desc });
+		const m = /^([^\t]+)\t(.+)$/.exec(lines[i]);
+		if (m)
+			out[m[1].trim()] = m[2].trim();
 	}
 	return out;
 }
 
+/* 从 `appdpi geoip --info` 输出里取内嵌版本行（如 qqwry 的发布日期）。 */
+function parseInfoVersion(stdout) {
+	const m = /(?:^|\n)\s*version:\s*(\S[^\r\n]*)/.exec(stdout || '');
+	return m ? m[1].trim() : null;
+}
+
 function load() {
-	/* 清单要跑一次脚本、再逐个 stat 库文件。任何一步在个别固件上卡住都
-	 * 不该把整个设置页拖死——2.5 秒拿不到就按"没有地理库"渲染 */
+	/* 4 个库的 stat、包版本查询与 qqwry 内嵌版本各自有 1.5 秒兜底；整段
+	 * 仍保留 2.5 秒上限——任何一步在个别固件上卡住都不该把整个设置页拖死 */
 	return Promise.race([load_( ), new Promise(function (res) {
-		setTimeout(function () { res({ dbs: [] }); }, 2500);
+		setTimeout(function () { res({ dbs: [], pkgVersions: {} }); }, 2500);
 	})]);
 }
 
 function load_() {
+	const dbs = BUILTIN_DBS.map(function (b) {
+		return {
+			key: b.key,
+			size: b.size,
+			desc: b.desc,
+			pkg: b.pkg,
+			path: DB_DIR + '/' + (DB_FILES[b.key] || (b.key + '.xdb')),
+			installed: false,
+			bytes: 0
+		};
+	});
+
+	/* 4 个库文件并发 stat：装没装得看盘上。 */
+	const statPs = dbs.map(function (d) {
+		return L.resolveDefault(fs.stat(d.path), null)
+			.then(function (st) {
+				d.installed = !!st;
+				d.bytes = st ? st.size : 0;
+				return d;
+			});
+	});
+
+	/* 包版本表并发查：脚本只读已安装包清单，零网络零写盘。命令失败或
+	 * 超时按空表处理，不能影响库清单本身。 */
+	const versionsP = withTimeout(
+		L.resolveDefault(fs.exec('/bin/sh', [ DATA_UPDATE, '--versions' ]), null)
+			.then(function (res) {
+				return (res && res.code === 0 && res.stdout)
+					? parsePkgVersions(res.stdout) : {};
+			}),
+		1500, {});
+
+	/* qqwry 文件装着时再问引擎要内嵌的发布日期（如 2026-...）；
+	 * 取不到时由数据包版本号兜底。 */
+	let qidx = -1;
+	for (let i = 0; i < dbs.length; i++) {
+		if (dbs[i].key === 'qqwry') {
+			qidx = i;
+			break;
+		}
+	}
+	const qqwryVerP = (qidx >= 0 ? statPs[qidx] : Promise.resolve(null))
+		.then(function (d) {
+			if (!d || !d.installed)
+				return null;
+			return withTimeout(
+				L.resolveDefault(fs.exec(APPDFI_BIN,
+					[ 'geoip', '--db', d.path, '--info' ]), null)
+					.then(function (res) {
+						return (res && res.code === 0)
+							? parseInfoVersion(res.stdout) : null;
+					}),
+				1500, null);
+		});
+
 	return Promise.all([
 		L.resolveDefault(uci.load('appdpi'), null),
-		L.resolveDefault(runUpd([ '-l' ]), null)
+		Promise.all(statPs),
+		versionsP,
+		qqwryVerP
 	]).then(function (r) {
-		const dbs = parseDbList(r[1] && r[1].stdout);
-		/* 逐个查文件在不在：清单只说明有哪些库可下载，
-		 * 装没装得看盘上。 */
-		return Promise.all(dbs.map(function (d) {
-			const file = DB_FILES[d.key] || (d.key + '.xdb');
-			d.path = DB_DIR + '/' + file;
-			return L.resolveDefault(fs.stat(d.path), null)
-				.then(function (st) {
-					d.installed = !!st;
-					d.bytes = st ? st.size : 0;
-					return d;
-				});
-		})).then(function () {
-			return { uci: r[0], dbs: dbs };
-		});
+		if (qidx >= 0 && r[3])
+			dbs[qidx].version = r[3];
+		return { uci: r[0], dbs: dbs, pkgVersions: r[2] || {} };
 	});
 }
 
@@ -264,15 +311,22 @@ function render(data) {
 			}, [ '▼' ])
 		]);
 
+		/* 版本优先用库内嵌的真实版本（qqwry 的发布日期），没有就退回对应
+		 * 数据包的安装版本号；都取不到就不加后缀。 */
+		const ver = d.version ||
+			(data && data.pkgVersions && data.pkgVersions[d.pkg]) || '';
+		const status = d.installed
+			? _('Installed') + (d.bytes
+				? '（' + aui.fmtBytes(d.bytes) + '）' : '')
+				+ (ver ? ' · ' + ver : '')
+			: _('Not installed');
+
 		return E('tr', { 'class': 'tr' }, [
 			E('td', { 'class': 'td' }, [ d.key ]),
 			/* 路径的字号与不换行交给样式表；字体跟着正文，不再单独用等宽 */
 			E('td', { 'class': 'td appdpi-path' }, [ d.path ]),
 			E('td', { 'class': 'td', 'style': 'white-space:nowrap' }, [
-				d.installed
-					? _('Installed') + (d.bytes
-						? '（' + aui.fmtBytes(d.bytes) + '）' : '')
-					: _('Not installed')
+				status
 			]),
 			E('td', { 'class': 'td', 'style': 'white-space:nowrap' }, [ d.size ]),
 			E('td', { 'class': 'td' }, [ d.desc ]),

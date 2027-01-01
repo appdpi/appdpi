@@ -6443,6 +6443,7 @@ static int cmd_geoip(int argc, char **argv)
             const struct geoip_db *db = geoip_set_at(set, i);
             uint32_t created = geoip_created_at(db);
             char when[32] = "-";
+            char ver[GEOIP_FIELD_MAX];
 
             if (created) {
                 time_t t = (time_t)created;
@@ -6461,6 +6462,8 @@ static int cmd_geoip(int argc, char **argv)
             else
                 printf("段数      %u\n", geoip_segments(db));
             printf("构建时间  %s (UTC)\n", when);
+            if (geoip_db_version(db, ver, sizeof(ver)) == 0 && ver[0])
+                printf("  version: %s\n", ver);
         }
     }
 
