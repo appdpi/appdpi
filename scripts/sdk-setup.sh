@@ -81,14 +81,15 @@ REAL_WGET='@REAL_WGET@'
 ARCHIVE_DIR=/tmp/appdpi-sdk-archive
 MIRROR_TRIES=5
 
-# 以下 9 个镜像源均已验证对 OpenWrt 24.10.6 与 25.12.2 返回 200 OK，
-# 按 GitHub Actions runner 速度排序：全球/欧洲/日本优先，国内镜像兜底。
+# 以下 9 个镜像源均已验证对 OpenWrt 24.10.6 与 25.12.2 返回 200 OK。
+# GitHub Actions runner 实测欧洲高校镜像最快，放最前面；官方源作为备用，
+# 避免官方 CDN 长时间卡住冷启动。
 MIRRORS="
-https://downloads.cdn.openwrt.org
-https://downloads.openwrt.org
 https://ftp.snt.utwente.nl/pub/software/openwrt
 https://ftp.halifax.rwth-aachen.de/openwrt
 https://mirror.hashy0917.net/openwrt
+https://downloads.cdn.openwrt.org
+https://downloads.openwrt.org
 https://mirrors.cloud.tencent.com/openwrt
 https://mirrors.tuna.tsinghua.edu.cn/openwrt
 https://mirrors.ustc.edu.cn/openwrt
@@ -121,19 +122,11 @@ is_mirror_url() {
     return 1
 }
 
-# 生成 SDK/校验文件的镜像尝试顺序：原 URL 所在镜像优先，其余按
-# MIRRORS 顺序尝试，避免重复下载同一个镜像。
+# 生成 SDK/校验文件的镜像尝试顺序：直接按 MIRRORS 顺序尝试全部镜像，
+# 不强制把原始 URL 放在第一位。
 mirror_targets() {
     _mt_suffix=$1
-    _mt_original=$2
-    _mt_host=$3
-    printf '%s\n' "$_mt_original"
     for _mt_mirror in $MIRRORS; do
-        _mt_mhost=${_mt_mirror#*://}
-        _mt_mhost=${_mt_mhost%%/*}
-        if [ "$_mt_mhost" = "$_mt_host" ]; then
-            continue
-        fi
         printf '%s%s\n' "$_mt_mirror" "$_mt_suffix"
     done
 }
@@ -258,15 +251,13 @@ case "$url" in
         }
 
         _suffix=""
-        _host=""
         if is_mirror_url "$url"; then
             _suffix=$(url_suffix "$clean_url")
-            _host=$(url_host "$clean_url")
         fi
 
         _downloaded=0
         if [ -n "$_suffix" ]; then
-            for _target in $(mirror_targets "$_suffix" "$url" "$_host"); do
+            for _target in $(mirror_targets "$_suffix"); do
                 echo "wget: 尝试 SDK 镜像 $_target" >&2
                 if download_sdk_from_mirror "$_target"; then
                     _downloaded=1
@@ -300,8 +291,7 @@ esac
 if is_mirror_url "$url"; then
     clean_url=${url%%\?*}
     _suffix=$(url_suffix "$clean_url")
-    _host=$(url_host "$clean_url")
-    for _target in $(mirror_targets "$_suffix" "$url" "$_host"); do
+    for _target in $(mirror_targets "$_suffix"); do
         echo "wget: 尝试下载 $_target" >&2
         if run_real_wget_replacing "$url" "$_target" "$@"; then
             exit 0

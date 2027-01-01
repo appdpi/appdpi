@@ -230,7 +230,18 @@ if [ -n "$DL_CACHE" ]; then
         case "$f" in
             *.dl) continue ;;
         esac
-        cp -a "$f" "$DL_CACHE/dl/"
+        base=$(basename "$f")
+        if [ -s "$DL_CACHE/dl/$base" ]; then
+            continue
+        fi
+        tmp="$DL_CACHE/dl/.$base.tmp.$$"
+        if cp -f "$f" "$tmp" && mv -f "$tmp" "$DL_CACHE/dl/$base"; then
+            :
+        else
+            rm -f "$tmp"
+            echo "保存 dl 缓存失败：$base" >&2
+            exit 1
+        fi
     done
 fi
 
