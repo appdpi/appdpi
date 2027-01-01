@@ -3274,6 +3274,10 @@ static void report_tick(void *ud)
     int64_t flow_count;
     if (!rc)
         return;
+    /* 旁路计量的增量在报告前补进 flow：live_recount/series 看到的是最新
+     * 字节与包数。必须在采集线程里做（acct_map 系统调用 + 遍历流表）。 */
+    collector_acct_sync(rc->coll);
+    g_meta.acct_mode = collector_acct_mode(rc->coll);
     if (g_ctl) {
         /* 异步：采集线程只发布快照。系列点、日志快照、文件清理都跟着
          * 文档一起搬到控制线程（见 ctl_report_job） */
@@ -3332,6 +3336,9 @@ static void report_publish(struct report_ctx *rc)
     struct collect_counters cc;
     struct report_publish_meta m;
 
+    /* 异步路径同样在采集线程里先同步旁路增量，再发布快照 */
+    collector_acct_sync(rc->coll);
+    g_meta.acct_mode = collector_acct_mode(rc->coll);
     /* 取一次计数并把 max_gap 峰值清零：这个动作必须在采集线程做，
      * 控制线程读到的是一份快照。清零单独调一次，不塞进 collector_counters
      * ——那个函数还被 series_sample 之类的只读采样路径共用。 */
@@ -12587,6 +12594,11 @@ int main(int argc, char **argv)
     o.duration_s = duration;   /* 必须在 collector_new 之前赋值（按值复制） */
     o.geoip = g_geoip;         /* 日志的 flow/dns/peer 地理字段 */
     o.oui = g_oui;             /* 日志的 flow 厂商字段 */
+#ifdef APPDFI_LITE
+    o.ebpf_acct = 0;           /* Lite 不含 eBPF 统计旁路，恒走 libpcap */
+#else
+    o.ebpf_acct = g_ebpf_acct;
+#endif
 
     /* 历史采样靠每秒的回调驱动，所以开了 --persist 就必须有 report 节拍。
      * 用户没指定 --report 时补成 1 秒，指定的更小也抬到 1 秒。 */
@@ -13055,6 +13067,9 @@ int main(int argc, char **argv)
      * killall appdpi 这些按进程名找人的脚本当场全部失效。只给采集与
      * 控制两个子线程起名，进程名保持 appdpi。 */
     int rc = collector_run(c);
+    /* 收尾快照也带上采集模式，并补一次旁路同步（离线为无操作） */
+    collector_acct_sync(c);
+    g_meta.acct_mode = collector_acct_mode(c);
 
     /* 在线模式：控制线程必须在收尾快照之前停掉——它和下面那段都会写
      * g_meta.seq 与同一批文件，两个写者会做出 seq 倒退的文档。
