@@ -20,6 +20,11 @@ const DEFAULT_MS = 5000;
 const MIN_MS = 1000;
 const MAX_MS = 300000;
 
+/* 静态资源版本号：打包安装时由 openwrt/luci-app-appdpi/Makefile 按
+ * $(PKG_VERSION)-$(PKG_RELEASE) 改写。改用"发版即换 URL"而不是每次
+ * 加载换时间戳：同一版本内静态文件不变，浏览器可以正常复用缓存。 */
+const ASSET_VER = '20270101';
+
 /* ---------- 快照读取 ---------- */
 
 /* 路径全部来自 UCI：状态快照可被改到别处，配置目录与趋势/流量目录也都能
@@ -482,6 +487,48 @@ function factDeviceCells(doc, u) {
 	return row;
 }
 
+/* CSV 字段转义：一律加双引号，内部双引号翻倍，逗号与换行就不会截断列。
+ * 表头也走同一套，避免标题里带逗号时列数对不上。 */
+function csvCell(v) {
+	return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+}
+
+/* 浏览器里生成 CSV 并触发下载。文件头加 UTF-8 BOM，否则 Excel 会把
+ * 中文按本地编码打开，显示成乱码。非浏览器环境（离线测试）直接跳过。 */
+function csvDownload(filename, rows) {
+	if (typeof document === 'undefined' || !document ||
+	    typeof Blob === 'undefined' || typeof URL === 'undefined' ||
+	    typeof URL.createObjectURL !== 'function')
+		return;
+	const text = '\uFEFF' + rows.map(function(r) {
+		return r.map(csvCell).join(',');
+	}).join('\r\n') + '\r\n';
+	const blob = new Blob([ text ], { type: 'text/csv;charset=utf-8' });
+	const url = URL.createObjectURL(blob);
+	const a = document.createElement('a');
+	a.href = url;
+	a.download = filename;
+	a.style.display = 'none';
+	if (document.body && document.body.appendChild)
+		document.body.appendChild(a);
+	if (typeof a.click === 'function')
+		a.click();
+	if (a.parentNode && a.parentNode.removeChild)
+		a.parentNode.removeChild(a);
+	setTimeout(function () {
+		if (typeof URL.revokeObjectURL === 'function')
+			URL.revokeObjectURL(url);
+	}, 0);
+}
+
+/* 导出文件名保留弹窗标题便于区分，只去掉文件系统不接受或 URL 敏感的字符。 */
+function csvFilename(label) {
+	const base = String(label || 'table')
+		.replace(/[\\/:*?"<>|]+/g, '_')
+		.replace(/\s+/g, '_');
+	return 'appdpi-' + base + '.csv';
+}
+
 function factTable(doc, label, headers, list, cells, limit) {
 	const total = list.length;
 	const shown = list.slice(0, limit);
@@ -491,17 +538,77 @@ function factTable(doc, label, headers, list, cells, limit) {
 			_('Showing the newest') + ' ' + String(shown.length) + ' / ' + String(total) + ' ' + _('rows')
 		]));
 	}
-	/* miniTable 只负责画表头/排序；每个单元格必须自己变成 <td>，
-	 * 直接把字符串数组塞进 <tr> 会让浏览器把整行文字挤进第一列。
-	 * 已经由 num() 等做成 <td> 的单元格原样保留：再包一层会丢掉
-	 * dataset.sort 与 appdpi-num 类，排序又退回按显示文本比较。 */
-	out.push(miniTable(headers, shown.map(function(row) {
+	/* 每个单元格必须自己变成 <td>，直接把字符串数组塞进 <tr> 会让浏览器
+	 * 把整行文字挤进第一列。已经由 num() 等做成 <td> 的单元格原样保留：
+	 * 再包一层会丢掉 dataset.sort 与 appdpi-num 类，排序又退回按显示文本比较。 */
+	const rows = shown.map(function(row) {
 		return (cells(row) || []).map(function(c) {
 			if (c && c.nodeName === 'TD')
 				return c;
 			return E('td', { 'class': 'td' }, [ c ]);
 		});
-	}), _('No data')));
+	});
+	/* 没有数据时保持原来的说明行：搜索与导出都没有对象，不挂工具栏。 */
+	if (!rows.length) {
+		out.push(E('p', {}, [ _('No data') ]));
+		return out;
+	}
+
+	/* miniTable 那层包装拆开写：过滤与导出的按钮要能拿到实时表格与当前
+	 * 行集合。表头行必须直接挂在 <table> 下——fillTable 只认这一层的
+	 * .table-titles，套进 thead 会被当成普通行整行删掉。 */
+	const table = E('table', { 'class': 'table' }, [
+		E('tr', { 'class': 'tr table-titles' },
+			headers.map(function (h) { return E('th', { 'class': 'th' }, [ h ]); }))
+	]);
+	let visible = rows;
+	const redraw = function() {
+		fillTable(table, visible, E('em', {}, [ _('No data') ]));
+	};
+	redraw();
+
+	/* 输入即过滤：按所有单元格的纯文本做大小写不敏感的子串匹配。
+	 * 过滤后的行仍然交给 fillTable，排序与分页沿用原有实现；排序重画
+	 * 用的是传入的 visible，因此不会把过滤结果冲掉。 */
+	const filterIn = E('input', {
+		'type': 'search',
+		'class': 'cbi-input-text',
+		'placeholder': _('Filter...'),
+		'style': 'width:14em; margin-right:.4em',
+		'input': function() {
+			const q = String(filterIn.value || '').trim().toLowerCase();
+			visible = q ? rows.filter(function(r) {
+				return r.some(function(td) {
+					return String(td.textContent || '').toLowerCase().indexOf(q) >= 0;
+				});
+			}) : rows;
+			/* 过滤后回到第一页：停在旧页码时结果可能落在页外，看起来像
+			 * 过滤没生效。页码按表头文字记，与 fillTable 同一套。 */
+			PAGE_STATE[tableKey(table)] = 1;
+			redraw();
+		}
+	});
+	const toolbar = E('div', {
+		'class': 'right',
+		'style': 'margin:.3em 0'
+	}, [
+		filterIn,
+		E('button', {
+			'class': 'btn',
+			'click': function() {
+				/* 导出当前过滤结果，按表头当前排序状态排列且跨分页取全量，
+				 * 与用户看到的表格（只是分成多页）保持一致。 */
+				const ordered = applySort(table, visible);
+				const data = [ headers.map(function(h) { return String(h == null ? '' : h); }) ]
+					.concat(ordered.map(function(r) {
+						return r.map(function(td) { return String(td.textContent || ''); });
+					}));
+				csvDownload(csvFilename(label), data);
+			}
+		}, [ _('Export CSV') ])
+	]);
+	out.push(toolbar);
+	out.push(scrollX(table));
 	return out;
 }
 
@@ -1868,6 +1975,56 @@ function poll(fn, root) {
 	let timer = null;
 	let busy = false;
 	let stopped = false;
+	let listening = false;
+
+	/* 标签页切到后台时定时器照跑没有意义：既耗设备的 CPU/IO，切回来
+	 * 还得先看一堆刚刷过的旧数据。隐藏时停表，回到前台立即刷新一次
+	 * 再恢复节奏；停止或 root 脱离 DOM 时连同 visibilitychange 监听
+	 * 一起解除，避免页面走了还留着订阅。 */
+	const hasDoc = (typeof document !== 'undefined' && document &&
+		typeof document.addEventListener === 'function');
+	const isHidden = function() {
+		return hasDoc && document.visibilityState === 'hidden';
+	};
+	const clearTimer = function() {
+		if (timer) { clearTimeout(timer); timer = null; }
+	};
+	const detach = function() {
+		if (!hasDoc || !listening) return;
+		if (typeof document.removeEventListener === 'function')
+			document.removeEventListener('visibilitychange', onVis);
+		listening = false;
+	};
+	function onVis() {
+		/* 已停止，或页面挂载过又被摘掉：解除订阅，不再恢复轮询 */
+		if (stopped || (mounted && root && root.isConnected === false)) {
+			clearTimer();
+			detach();
+			return;
+		}
+		if (isHidden()) {
+			clearTimer();
+			return;
+		}
+		if (!refreshEnabled())
+			return;
+		clearTimer();
+		/* 还没插入 DOM 时不能直接 tick（fn 会把数据画进未挂载的节点），
+		 * 交给 schedule 继续原来的短间隔挂载重试 */
+		if (root && root.isConnected === false) {
+			schedule();
+			return;
+		}
+		/* 刷新进行中：它完成后会自己 schedule，不叠并发请求 */
+		if (busy)
+			return;
+		tick();
+	}
+	const attach = function() {
+		if (!hasDoc || listening) return;
+		document.addEventListener('visibilitychange', onVis);
+		listening = true;
+	};
 
 	/* root 在 poll() 被调用时还没插进 DOM——页面是先建好节点、最后由
 	 * aui.page() 组装的。原来的写法在未连接时直接 return，定时器再也
@@ -1876,23 +2033,33 @@ function poll(fn, root) {
 	 * 那时才真的停。 */
 	let mounted = false;
 	const schedule = function() {
-		if (stopped || !refreshEnabled()) return;
+		if (stopped || !refreshEnabled() || isHidden()) return;
 		if (root) {
 			if (root.isConnected === false) {
-				if (mounted) return;
+				if (mounted) {
+					detach();
+					return;
+				}
 				timer = setTimeout(schedule, 100);
 				return;
 			}
 			mounted = true;
 		}
+		clearTimer();
 		timer = setTimeout(tick, refreshInterval());
 	};
 
 	const tick = function() {
 		timer = null;
 		if (stopped) return;
-		/* 页面已卸载：不重启定时器 */
-		if (root && root.isConnected === false) return;
+		/* 标签页在定时器到点前切到后台：不要再发这次请求 */
+		if (isHidden()) return;
+		/* 页面已卸载：不重启定时器，并解除订阅 */
+		if (root && root.isConnected === false) {
+			if (mounted)
+				detach();
+			return;
+		}
 		if (busy) { schedule(); return; }
 		/* 下拉框展开时先不刷：重建表格会把正在选的分页下拉合上 */
 		if (refreshDeferred(root)) { schedule(); return; }
@@ -1914,18 +2081,21 @@ function poll(fn, root) {
 		});
 	};
 
+	attach();
 	schedule();
 
 	return {
 		/* 设置变了：停掉当前定时，按新设置重新排 */
 		restart: function() {
-			if (timer) { clearTimeout(timer); timer = null; }
+			clearTimer();
 			stopped = false;
+			attach();
 			schedule();
 		},
 		stop: function() {
 			stopped = true;
-			if (timer) { clearTimeout(timer); timer = null; }
+			clearTimer();
+			detach();
 		}
 	};
 }
@@ -2906,9 +3076,10 @@ function styleLink() {
 	/* 带版本参数。LuCI 的静态资源没有内容哈希，uhttpd 只发 ETag，
 	 * 浏览器会按启发式缓存直接用旧的 CSS——样式改完、包也重装了、文件
 	 * mtime 也更新了，页面还是老样子，排查时极容易误判成选择器写错。
-	 * 每次整页加载换一个戳，代价是 6 KB 的重复下载，换来"改了就见效"。 */
+	 * 用发版时注入的 ASSET_VER：升级包后 URL 变化，浏览器立刻取新样式，
+	 * 同一版本内又能命中缓存，不必每次整页加载都重复下载。 */
 	if (!window.__appdpiCssHref)
-		window.__appdpiCssHref = L.resource('appdpi/appdpi.css') + '?v=' + Date.now();
+		window.__appdpiCssHref = L.resource('appdpi/appdpi.css') + '?v=' + ASSET_VER;
 	return E('link', {
 		'rel': 'stylesheet',
 		'href': window.__appdpiCssHref
@@ -4037,22 +4208,6 @@ function urlNameModal(doc, entry, opts) {
 				}, limit));
 			factModalReplace(modal, name, blocks);
 		});
-}
-
-function miniTable(headers, rows, emptyText) {
-	if (!rows.length)
-		return E('p', {}, [ emptyText ]);
-	/* 表头必须是 table 的直接子元素：fillTable 只认这一层的
-	 * .table-titles 行，套进 thead 会被当成普通行整行删掉，弹窗里就没有
-	 * 列名了。 */
-	const t = E('table', { 'class': 'table' }, [
-		E('tr', { 'class': 'tr table-titles' },
-			headers.map(function (h) { return E('th', { 'class': 'th' }, [ h ]); }))
-	]);
-	fillTable(t, rows, E('em', {}, [ emptyText ]));
-	/* fillTable 内部已挂排序并维护箭头状态；再套 sortableTable 会挂
-	 * 第二套排序事件，重排后还会丢掉原始顺序。 */
-	return scrollX(t);
 }
 
 function head(title, ctlEl) {

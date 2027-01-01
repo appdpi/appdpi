@@ -2571,3 +2571,6 @@ msgstr "历史采样点建议存放在持久存储目录；放到 /tmp 这类基
 
 msgid "The capture process is not running because the service is disabled, so nothing is identified or counted. Statistics start over once it is enabled again."
 msgstr "服务已停用，采集进程没有在跑：不识别、不统计。重新启用后统计从零开始。"
+
+msgid "Filter..."
+msgstr "筛选..."
