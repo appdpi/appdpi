@@ -38,7 +38,7 @@ const TAB_CUSTOM = [ 'custom', _('Custom Signatures') ];
  * 打开页面不做无用的 IO，点谁读谁。
  */
 function openAppDetail(appId) {
-	return aui.loadMeta(fs).then(function(raw) {
+	return aui.loadSnapshot(fs).then(function(raw) {
 		let doc = null;
 		try { doc = raw ? (typeof raw === 'object' ? raw : JSON.parse(raw)) : null; }
 		catch (e) { doc = null; }
@@ -943,7 +943,7 @@ return view.extend({
 				return urlpackList().then(function(lib) {
 					if (!lib)
 						return null;
-					return aui.loadMeta(fs).then(function(raw) {
+					return aui.loadSnapshot(fs).then(function(raw) {
 						let status = null;
 						try {
 							status = raw
