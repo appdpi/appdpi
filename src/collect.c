@@ -183,6 +183,9 @@ struct collector *collector_new(const struct collector_opts *o, struct stats *st
         c->o.max_flows = (int)flow_auto_max();
     c->st = st;
     c->rf = rf;
+    /* 共识表是 matcher 里的进程级定长表；每个新采集器从空表开始，避免
+     * 同进程内的回放/测试之间互相影响。 */
+    matcher_reset_medium_consensus();
     c->flows = flow_table_new((uint32_t)c->o.max_flows);
     if (c->flows)
         flow_set_evict_cb(c->flows, live_evict_cb, c);
@@ -1371,6 +1374,8 @@ static void try_identify(struct collector *c, struct flow *f, const struct pkt_i
             /* 本方向第几个有载荷的包（scan_n 已在上面自增）：与 匹配扫描
              * 的连接结构计数同口径，不含 SYN/纯 ACK。 */
             dctx.pkt_index = (uint32_t)f->scan_n[dir];
+            dctx.flow_id = f->flow_id;
+            dctx.now_ms = ts_ms;
             dctx.rules = c->rf;
             dctx.flow_has_domain = f->domain[0] ? 1 : 0;
             dctx.flow_ja3_known = f->ja3_known;

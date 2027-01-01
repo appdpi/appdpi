@@ -17,6 +17,7 @@
 #include "ipmap.h"
 #include "netseg.h"
 #include "rate.h"
+#include "matcher.h"
 #include "rules.h"
 #include "urlpack.h"
 #include "objects.h"
@@ -174,6 +175,9 @@ static int g_linklocal;
 /* 规则包 [hookers_medium] 段：低置信候选，默认不加载。声明的资源只有
  * 规则包一个文件，开关只影响识别结果，所以放在命令行全局，不走配置结构。 */
 static int g_medium_hookers;
+/* 中置信特征多流共识门控：默认开启。开启时单条流命中中置信特征先记录、
+ * 不采纳，等 120 秒内另一条流确认；关闭后恢复一次命中即采纳。 */
+static int g_medium_consensus = 1;
 /* 在线判定的两道门（秒）：60 秒内有流量才算"在用"，连续 180 秒没流量才
  * 转离线。中间维持上一次的状态——单阈值会把"两包间隔 61 秒"的设备判成
  * 每分钟上下线一次（真机上确实有这样的 PC）。 */
@@ -273,6 +277,9 @@ static void usage(const char *prog)
 #else
             "                     低置信判据可能把流量归错应用，请确认后再开启\n"
 #endif
+            "  --medium-consensus[=0|1]  中置信特征多流共识门控（默认 1）。\n"
+            "                     1=同一对端/端口/协议在 120 秒内被另一条流再次\n"
+            "                     命中同一中置信特征后才采纳；0=单次命中即采纳\n"
             "  --leases <文件>    DHCP 租约（默认 /tmp/dhcp.leases 与 /etc/dhcp.leases）\n"
             "  --geoip <xdb>      地理库，给对端 IP 附上位置（可选）\n"
             "  --urlpack <库>     域名库（appdpi.urlpack），规则库判不出应用时\n"
@@ -406,6 +413,26 @@ static int parse_args(int argc, char **argv, struct collector_opts *o,
     for (int i = 2; i < argc; i++) {
         const char *a = argv[i];
         const char *v = (i + 1 < argc) ? argv[i + 1] : NULL;
+
+        /* 带可选取值的布尔项：--medium-consensus 表示开启，等号或空格后跟
+         * 0/1 可显式关闭/开启。放在 needs_value 之前，避免把紧随其后的
+         * 另一个选项误当取值。 */
+        if (!strcmp(a, "--medium-consensus") ||
+            !strncmp(a, "--medium-consensus=", 18)) {
+            const char *eq = strchr(a, '=');
+            const char *val = eq ? eq + 1 : NULL;
+            if (!val && v && (!strcmp(v, "0") || !strcmp(v, "1"))) {
+                val = v;
+                i++;
+            }
+            if (val && strcmp(val, "0") && strcmp(val, "1")) {
+                fprintf(stderr, "--medium-consensus 取值只能是 0 或 1: %s\n",
+                        val);
+                return -1;
+            }
+            g_medium_consensus = (!val || !strcmp(val, "1")) ? 1 : 0;
+            continue;
+        }
         int needs_value = !strcmp(a, "--iface") || !strcmp(a, "--pcap") ||
                           !strcmp(a, "--dump") ||
                           !strcmp(a, "--rules") || !strcmp(a, "--rulepack") ||
@@ -860,6 +887,40 @@ static int cfg_emit_line(struct cfg_args *out, char *line,
                         "（不支持嵌套配置）\n", path, lineno);
         free(norm);
         return -1;
+    }
+
+    /* medium-consensus 默认开启，因此关闭（0）也必须展开成显式参数；通用
+     * 无值布尔项的策略是「关掉就跳过」，在这里不适用。统一展开成带等号
+     * 的 --medium-consensus=0/1，保证后续行与命令行可覆盖。 */
+    if (!strcmp(norm, "--medium-consensus")) {
+        int on = 1;
+
+        if (val && *val) {
+            if (cfg_streq_ci(val, "1") || cfg_streq_ci(val, "true") ||
+                cfg_streq_ci(val, "yes") || cfg_streq_ci(val, "on")) {
+                on = 1;
+            } else if (cfg_streq_ci(val, "0") ||
+                       cfg_streq_ci(val, "false") ||
+                       cfg_streq_ci(val, "no") ||
+                       cfg_streq_ci(val, "off")) {
+                on = 0;
+            } else {
+                fprintf(stderr,
+                        "配置文件 %s 第 %d 行布尔项 %s 的取值无法识别: %s\n",
+                        path, lineno, norm, val);
+                free(norm);
+                return -1;
+            }
+        }
+        char buf[40];
+        snprintf(buf, sizeof(buf), "%s=%d", norm, on);
+        if (cfg_args_push(out, buf) != 0) {
+            fprintf(stderr, "内存不足，无法展开配置文件 %s\n", path);
+            free(norm);
+            return -1;
+        }
+        free(norm);
+        return 0;
     }
 
     if (cfg_is_bool_opt(norm)) {
@@ -12362,6 +12423,7 @@ int main(int argc, char **argv)
                    &log_peer_s, &log_dns, &log_syslog, &log_dir,
                    &log_keep) != 0)
         return 2;
+    matcher_set_medium_consensus(g_medium_consensus);
 #ifdef APPDFI_LITE
     /* lite 版不加载执行层：无论配置/命令行怎么写，都按只判定不丢包处理。 */
     block_mode = "none";

@@ -2535,6 +2535,12 @@ msgstr "加载规则包中的中置信特征。默认关闭：只加载高置信
 msgid "Medium-confidence signature"
 msgstr "中置信特征"
 
+msgid "Multi-Flow Consensus Guard"
+msgstr "多流共识防误判"
+
+msgid "Require multiple flows to the same peer and port within 120 s to match the same medium-confidence signature before attributing traffic, reducing false positives."
+msgstr "同一对端与端口在 120 秒内需由多条流命中同一中置信特征后才归因流量，以降低误判。"
+
 msgid "Content magic"
 msgstr "内容魔数"
 

@@ -79,6 +79,9 @@ const ENGINE = [
 	 * 波及正常流量，部分原本计入 PCDN 行为检测的流量也会被命名而移出
 	 * 该统计。保存/重载（服务重启）后生效。 */
 	[ 'main', 'medium_hookers', '0', _('Enable medium-confidence signatures from the rule pack. Off by default: only high-confidence signatures are loaded. When on, more applications can be recognized, but these signatures were extracted with lower confidence and may attribute traffic to the wrong application. If you use per-application blocking or rate limiting, such a misattribution can affect normal traffic. Some traffic currently counted under PCDN behaviour detection may also be named and drop out of that statistic. Takes effect after saving/reloading.'), false, null, 'bool' ],
+	/* 中置信特征多流共识门控：只在中置信特征开启时有意义，因此默认隐藏，
+	 * 由下方绑定 medium_hookers 的 change 事件实时显隐（完整版与 lite 版一致）。 */
+	[ 'main', 'medium_consensus', '1', _('Require multiple flows to the same peer and port within 120 s to match the same medium-confidence signature before attributing traffic, reducing false positives.'), false, null, 'bool' ],
 	/* 域名库补判：只在库文件存在时才出现（渲染前按 fs.stat 过滤）。
 	 * 默认开着——装了域名库就是想用它补判，关掉是例外而不是常态。 */
 	[ 'main', 'url_lib', '1', _('When on, the domain library supplements the signature library when no application is identified, raising the recognition rate. Matching is by main-domain suffix, so accuracy is limited and traffic may be attributed incorrectly.'), false, null, 'bool' ],
@@ -547,6 +550,7 @@ return view.extend({
 					: it[1] === 'rulepack' ? _('Rulepack Path')
 					: it[1] === 'linklocal' ? _('Show fe80:: Addresses')
 					: it[1] === 'medium_hookers' ? _('Enable Medium-Confidence Signatures')
+					: it[1] === 'medium_consensus' ? _('Multi-Flow Consensus Guard')
 					: it[1] === 'url_lib' ? _('Enable Domain Library')
 					: it[1] === 'iface' ? _('Capture Interface')
 					: it[1] === 'timeout' ? _('Block Timeout (seconds)')
@@ -585,6 +589,23 @@ return view.extend({
 			return it[1] !== 'url_lib' || !!(data && data.urlLib);
 		});
 		const engSection = build(_('Engine'), null, engineSpec);
+
+		/* 中置信特征未开启时「多流共识门控」整行没有意义：默认隐藏，勾选
+		 * medium_hookers 立即显示，取消勾选立即隐藏。绑定 change 事件，
+		 * 不依赖保存/重载；完整版与 lite 版走同一段渲染逻辑。 */
+		{
+			const mhEl = inputs.find(function (it) {
+				return it.sect === 'main' && it.name === 'medium_hookers';
+			});
+			const mcRow = engSection.byName.medium_consensus;
+			if (mhEl && mcRow) {
+				const syncMediumConsensus = function () {
+					mcRow.style.display = mhEl.el.checked ? '' : 'none';
+				};
+				mhEl.el.addEventListener('change', syncMediumConsensus);
+				syncMediumConsensus();
+			}
+		}
 
 		/* 地理库整块来自 appdpi.geoipdb：库清单里每一行有自己的启用与更新
 		 * 动作，改完立即落盘并重启采集进程，与通用保存按钮不共用一条路径。 */
