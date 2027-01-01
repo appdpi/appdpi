@@ -2574,3 +2574,29 @@ msgstr "服务已停用，采集进程没有在跑：不识别、不统计。重
 
 msgid "Filter..."
 msgstr "筛选..."
+
+# ---- 设备自定义备注名 ----
+
+msgid "Set Alias"
+msgstr "设置备注名"
+
+msgid "Device Alias"
+msgstr "设备备注名"
+
+msgid "Alias"
+msgstr "备注名"
+
+msgid "Bind to"
+msgstr "绑定对象"
+
+msgid "Leave empty to clear the custom alias."
+msgstr "留空保存即清除备注名。"
+
+msgid "Alias saved."
+msgstr "备注名已保存。"
+
+msgid "Original hostname"
+msgstr "原始主机名"
+
+msgid "Cannot set an alias: this page has neither a MAC nor an IP address."
+msgstr "无法设置备注名：当前页面既没有 MAC 也没有 IP 地址。"

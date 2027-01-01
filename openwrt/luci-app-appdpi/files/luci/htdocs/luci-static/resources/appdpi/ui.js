@@ -1,6 +1,7 @@
 'use strict';
 'require baseclass';
 'require fs';
+'require rpc';
 'require uci';
 'require ui';
 
@@ -216,6 +217,113 @@ function paths() {
 	});
 }
 
+/* ---------- 设备自定义备注名 ---------- */
+
+/* 备注名存在 UCI 的 alias 段：option key 是绑定的 MAC 或 IP（小写），
+ * option name 是显示名。页面里只保留一份内存映射，loadUci 后同步一次、
+ * 编辑后立即改缓存，不必为了一个名字重跑整页的 RPC。 */
+const _aliases = {};
+
+/* LuCI 的 uci 模块只封装了 save()/apply()，没有单独的 commit。这里只提交
+ * appdpi 一个配置文件，绝不能走 apply：apply 会触发各服务的 reload 触发器，
+ * 改个备注名把采集进程重启、统计清零，代价完全不成比例。 */
+const callUciCommit = rpc.declare({
+	object: 'uci',
+	method: 'commit',
+	params: [ 'config' ],
+	expect: { }
+});
+
+function aliasKey(v) {
+	return String(v == null ? '' : v).trim().toLowerCase();
+}
+
+function aliasText(v) {
+	return String(v == null ? '' : v).trim();
+}
+
+/* 把 uci.sections('appdpi', 'alias') 同步进内存表。先清空再填，删掉的
+ * 备注名不会因为旧缓存还在而继续显示。 */
+function syncAliases() {
+	Object.keys(_aliases).forEach(function (k) { delete _aliases[k]; });
+	let secs = [];
+	try {
+		secs = uci.sections(NS, 'alias') || [];
+	}
+	catch (e) {
+		secs = [];
+	}
+	secs.forEach(function (s) {
+		if (!s)
+			return;
+		const key = aliasKey(s.key);
+		const name = aliasText(s.name);
+		if (key && name)
+			_aliases[key] = name;
+	});
+}
+
+/* 备注名优先按 MAC 找，MAC 不在（或没有 MAC）时再用 IP 兜底。key 与
+ * 写入时一致都取小写，MAC 大小写不同也能命中同一条。 */
+function getAlias(mac, ip) {
+	const mk = aliasKey(mac);
+	if (mk && _aliases[mk])
+		return _aliases[mk];
+	const ik = aliasKey(ip);
+	if (ik && _aliases[ik])
+		return _aliases[ik];
+	return '';
+}
+
+function setAliasCache(key, name) {
+	const k = aliasKey(key);
+	if (!k)
+		return;
+	const n = aliasText(name);
+	if (n)
+		_aliases[k] = n;
+	else
+		delete _aliases[k];
+}
+
+/* 保存备注名：name 非空时更新已有 alias 段或新建一个，留空则删除匹配的
+ * 段；只 save + commit 当前配置文件，不重启引擎。search 到的段按 key 严格
+ * 比较（trim + 小写），同一 key 若有多条历史残留也一并收敛。 */
+function saveAlias(key, name) {
+	const k = aliasKey(key);
+	const n = aliasText(name);
+	if (!k)
+		return Promise.reject(new Error('missing alias key'));
+
+	return uci.load(NS).then(function () {
+		const hits = (uci.sections(NS, 'alias') || []).filter(function (s) {
+			return s && aliasKey(s.key) === k;
+		});
+		if (n) {
+			if (hits.length) {
+				hits.forEach(function (s) {
+					uci.set(NS, s['.name'], 'key', k);
+					uci.set(NS, s['.name'], 'name', n);
+				});
+			}
+			else {
+				const sid = uci.add(NS, 'alias');
+				uci.set(NS, sid, 'key', k);
+				uci.set(NS, sid, 'name', n);
+			}
+		}
+		else {
+			hits.forEach(function (s) { uci.remove(NS, s['.name']); });
+		}
+		return uci.save();
+	}).then(function () {
+		return callUciCommit(NS);
+	}).then(function () {
+		setAliasCache(k, n);
+		return true;
+	});
+}
+
 /* 读 UCI，但最多等 1.5 秒。
  *
  * 正常情况下 uci.load 几十毫秒就回来了；可在 ACL 与 LuCI 版本不匹配的固件
@@ -223,8 +331,13 @@ function paths() {
  * 「正在载入视图」。超时后按"读不到配置"继续走：页面用默认值渲染出来，
  * 至少能看到哪里不对，而不是一片空白。 */
 function loadUci() {
+	const loaded = L.resolveDefault(uci.load(NS), null).then(function (r) {
+		if (r != null)
+			syncAliases();
+		return r;
+	});
 	return Promise.race([
-		L.resolveDefault(uci.load(NS), null),
+		loaded,
 		new Promise(function (res) { setTimeout(res, 1500); })
 	]);
 }
@@ -473,9 +586,19 @@ function factDeviceHeaders(doc) {
 }
 
 function factDeviceCells(doc, u) {
+	/* 弹窗里只有地址（有些行还带 MAC），先反查设备行拿到真实身份，再套
+	 * 与列表页完全一致的「备注名 > 主机名」优先级；查不到设备行时仍按
+	 * MAC/IP 直接查备注名，再退回原来的主机名解析。 */
+	const d = findDevice(doc, u.dev, u.mac);
+	const alias = (d ? devAlias(d) : '') || getAlias(u.mac, u.dev);
+	const raw = (d ? devRawHost(d) : '') || factHost(doc, u.dev);
+	const host = alias || raw;
+	const attrs = { 'class': 'appdpi-ellipsis' };
+	if (alias && raw && alias !== raw)
+		attrs.title = _('Original hostname') + '：' + raw;
 	const row = [
 		deviceLink(u.dev),
-		E('span', { 'class': 'appdpi-ellipsis' }, [ factHost(doc, u.dev) || '-' ])
+		E('span', attrs, [ host || '-' ])
 	];
 	if (ouiLoaded(doc))
 		row.push(mfgNode(findDevice(doc, u.dev, u.mac)));
@@ -2292,12 +2415,46 @@ function findDevice(doc, ip, mac) {
 	return byIp;
 }
 
-/* 设备在表格里显示的名字：租约里的主机名 → 引擎给的主机名 → MAC。
- * 三档回落保证这一列永远不会空着——空列等于没有这一列。 */
+/* 原始主机名：租约里的名字优先，其次引擎给的主机名。备注名是覆盖层，
+ * 这条链始终保留设备的真实名字，弹窗的 title 里还要用它。 */
+function devRawHost(dev) {
+	if (!dev)
+		return '';
+	return dhcpHostByMac(dev.mac) || String(dev.hostname || '').trim();
+}
+
+/* 设备自己的备注名：绑定键 MAC 优先、IP 兜底；设备有多个地址时主地址
+ * 没命中再按 addrs 找，避免同一个名字在详情页与列表页显示不一致。 */
+function devAlias(dev) {
+	if (!dev)
+		return '';
+	let alias = getAlias(dev.mac, dev.ip);
+	if (!alias && Array.isArray(dev.addrs)) {
+		for (let i = 0; i < dev.addrs.length; i++) {
+			alias = getAlias(dev.mac, dev.addrs[i]);
+			if (alias)
+				break;
+		}
+	}
+	return alias;
+}
+
+/* 备注名覆盖了原始主机名时，title 里留一份原标题；两者相同或没有原名
+ * 时不显示，空 tooltip 只会闪一下。 */
+function devLabelTip(dev) {
+	const alias = devAlias(dev);
+	const raw = devRawHost(dev);
+	if (!alias || !raw || alias === raw)
+		return '';
+	return _('Original hostname') + '：' + raw;
+}
+
+/* 设备在表格里显示的名字：自定义备注名 → 租约里的主机名 → 引擎给的主机名
+ * → MAC。最后一档保证这一列永远不会空着——空列等于没有这一列。 */
 function devLabel(dev) {
 	if (!dev)
 		return '-';
-	const h = dhcpHostByMac(dev.mac) || String(dev.hostname || '').trim();
+	const h = devAlias(dev) || devRawHost(dev);
 	if (h)
 		return h;
 	return dev.mac || '-';
@@ -2305,13 +2462,21 @@ function devLabel(dev) {
 
 /* 表格里那一列「主机名 / MAC」：有名字就把名字放上面、MAC 放下面，
  * 没名字就只写 MAC。MAC 是设备的硬身份，随时要能抄下来；主机名是可读的
- * 那一层，两者并排会挤成两列，上下两行才都看得清。 */
+ * 那一层，两者并排会挤成两列，上下两行才都看得清。备注名覆盖原名时
+ * 原名留在 title 里，鼠标悬停仍能查到这台设备本来叫什么。 */
 function devLabelCell(dev) {
 	if (!dev)
 		return '-';
-	const host = dhcpHostByMac(dev.mac) || String(dev.hostname || '').trim();
+	const alias = devAlias(dev);
+	const raw = devRawHost(dev);
+	const host = alias || raw;
 	const mac = dev.mac || '';
-	const bits = [ host, mac ? E('div', { 'class': 'appdpi-addr-v6' }, [ mac ]) : null ]
+	const hostNode = host
+		? (alias && raw && alias !== raw
+			? E('span', { 'title': _('Original hostname') + '：' + raw }, [ host ])
+			: host)
+		: null;
+	const bits = [ hostNode, mac ? E('div', { 'class': 'appdpi-addr-v6' }, [ mac ]) : null ]
 		.filter(function (x) { return x !== null; });
 	if (!bits.length)
 		return '-';
@@ -4361,6 +4526,12 @@ return baseclass.extend({
 	mfgTooltip: mfgTooltip,
 	mfgNode: mfgNode,
 	mfgCell: mfgCell,
+	getAlias: getAlias,
+	setAliasCache: setAliasCache,
+	saveAlias: saveAlias,
+	devAlias: devAlias,
+	devRawHost: devRawHost,
+	devLabelTip: devLabelTip,
 	devLabel: devLabel,
 	devLabelCell: devLabelCell,
 	niceMax: niceMax,

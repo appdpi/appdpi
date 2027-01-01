@@ -491,13 +491,19 @@ return view.extend({
 			});
 
 			/* 主机名与 MAC 是设备身份的两条独立线：有主机名就把 MAC 放下面，
-			 * 没有就只显示 MAC。都不编造。名字优先取 DHCP 租约——引擎自己
-			 * 那份来自 DNS 反查，内网设备多数没有 PTR，常年是空的。 */
-			const host = aui.dhcpHostByMac(d.mac) || d.hostname;
-			if (host)
-				ident.appendChild(E('div', { 'class': 'cbi-section-descr' }, [
+			 * 没有就只显示 MAC。都不编造。名字优先级与设备页一致：自定义
+			 * 备注名 → DHCP 租约 → 引擎主机名；备注名覆盖原名时把原名放进
+			 * title，避免原始信息被一个别名彻底盖掉。 */
+			const host = aui.devAlias(d) || aui.devRawHost(d);
+			if (host) {
+				const attrs = { 'class': 'cbi-section-descr' };
+				const tip = aui.devLabelTip(d);
+				if (tip)
+					attrs.title = tip;
+				ident.appendChild(E('div', attrs, [
 					host + ' · ' + (d.mac || '-')
 				]));
+			}
 			else if (d.mac)
 				ident.appendChild(E('div', { 'class': 'cbi-section-descr' }, [ d.mac ]));
 
