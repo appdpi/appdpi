@@ -19,6 +19,7 @@
 #include <errno.h>
 #include <strings.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1367,11 +1368,63 @@ void geoip_region_from_text(const char *text, size_t len,
 
 /* ---- 多源顺序查询 ---- */
 
+/* 热门 IP 直接映射缓存。固定 512 槽（2 的幂，约 200KB），热路径零堆分配。
+ * 槽位只按 (ipver, ip) 索引，载荷是拆分好的字段；未命中也缓存（负缓存，
+ * state=2），避免同一个不存在/保留地址反复穿透到 mmap 查库。 */
+#define GEOIP_CACHE_SLOTS 512u
+
+struct geoip_cache_slot {
+    uint8_t ip[16];
+    uint8_t ipver; /* 4 或 6 */
+    uint8_t state; /* 0=空, 1=命中, 2=未命中(负缓存) */
+    struct geoip_fields fields;
+};
+
 struct geoip_set {
     struct geoip_db **dbs;
     char            **names; /* basename，用于并列输出时标明来源 */
     int               n;
+
+    struct geoip_cache_slot *cache; /* 可空；geoip_set_open 中分配 */
+    pthread_mutex_t          cache_lock;
 };
+
+/* FNV-1a 32-bit，把 ipver 也混进初值，避免同字节前缀的 v4/v6 地址互相顶槽。 */
+static uint32_t geoip_cache_hash(int ipver, const uint8_t *ip, size_t len)
+{
+    uint32_t h = 2166136261u;
+    size_t i;
+
+    h ^= (uint32_t)ipver;
+    h *= 16777619u;
+    for (i = 0; i < len; i++) {
+        h ^= ip[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+/* 回填一个槽位。fields 为 NULL 表示负缓存（字段清零）。 */
+static void geoip_cache_store(struct geoip_set *set, int ipver,
+                              const uint8_t *ip, size_t len,
+                              const struct geoip_fields *fields, int hit)
+{
+    struct geoip_cache_slot *slot;
+    uint32_t idx;
+
+    if (!set || !set->cache)
+        return;
+    idx = geoip_cache_hash(ipver, ip, len) & (GEOIP_CACHE_SLOTS - 1);
+    slot = &set->cache[idx];
+    pthread_mutex_lock(&set->cache_lock);
+    memset(slot, 0, sizeof(*slot));
+    memcpy(slot->ip, ip, len);
+    slot->ipver = (uint8_t)ipver;
+    slot->state = hit ? 1 : 2;
+    if (fields)
+        slot->fields = *fields;
+    pthread_mutex_unlock(&set->cache_lock);
+}
 
 struct geoip_set *geoip_set_open(const char *const *paths, int n, char *err,
                                  size_t errlen)
@@ -1393,12 +1446,17 @@ struct geoip_set *geoip_set_open(const char *const *paths, int n, char *err,
             snprintf(err, errlen, "内存不足");
         return NULL;
     }
+    if (pthread_mutex_init(&set->cache_lock, NULL) != 0) {
+        free(set);
+        if (err && errlen)
+            snprintf(err, errlen, "无法初始化 GEOIP 缓存锁");
+        return NULL;
+    }
+    set->cache = calloc(GEOIP_CACHE_SLOTS, sizeof(*set->cache));
     set->dbs = calloc((size_t)n, sizeof(*set->dbs));
     set->names = calloc((size_t)n, sizeof(*set->names));
-    if (!set->dbs || !set->names) {
-        free(set->dbs);
-        free(set->names);
-        free(set);
+    if (!set->cache || !set->dbs || !set->names) {
+        geoip_set_close(set);
         if (err && errlen)
             snprintf(err, errlen, "内存不足");
         return NULL;
@@ -1443,6 +1501,8 @@ void geoip_set_close(struct geoip_set *set)
     }
     free(set->dbs);
     free(set->names);
+    free(set->cache);
+    pthread_mutex_destroy(&set->cache_lock);
     free(set);
 }
 
@@ -1459,6 +1519,11 @@ int geoip_set_drop_cache(struct geoip_set *set)
             continue;
         if (madvise(db->base, db->len, MADV_DONTNEED) == 0)
             n++;
+    }
+    if (set->cache) {
+        pthread_mutex_lock(&set->cache_lock);
+        memset(set->cache, 0, GEOIP_CACHE_SLOTS * sizeof(*set->cache));
+        pthread_mutex_unlock(&set->cache_lock);
     }
     return n;
 }
@@ -1584,6 +1649,10 @@ int geoip_fill_fields(const struct geoip_set *set, int ipver,
     struct geoip_region r;
     const struct geoip_db *db;
     const char *src_name;
+    struct geoip_set *mset = (struct geoip_set *)set;
+    struct geoip_cache_slot *slot = NULL;
+    size_t len = 0;
+    int use_cache;
     int which;
 
     if (!out)
@@ -1592,9 +1661,32 @@ int geoip_fill_fields(const struct geoip_set *set, int ipver,
     if (!set || !ip || geoip_set_count(set) == 0)
         return 0;
 
+    /* 签名保持 const（外部 API），缓存与锁是内部可变状态，走显式去 const。 */
+    use_cache = (ipver == 4 || ipver == 6) && mset->cache != NULL;
+    if (use_cache) {
+        uint32_t idx;
+
+        len = ipver == 4 ? 4u : 16u;
+        idx = geoip_cache_hash(ipver, ip, len) & (GEOIP_CACHE_SLOTS - 1);
+        slot = &mset->cache[idx];
+        pthread_mutex_lock(&mset->cache_lock);
+        if (slot->state != 0 && slot->ipver == ipver &&
+            memcmp(slot->ip, ip, len) == 0) {
+            int hit = slot->state == 1;
+
+            *out = slot->fields;
+            pthread_mutex_unlock(&mset->cache_lock);
+            return hit;
+        }
+        pthread_mutex_unlock(&mset->cache_lock);
+    }
+
     which = geoip_set_lookup_authority_v(set, ip, ipver, &r);
-    if (which < 0)
+    if (which < 0) {
+        if (use_cache)
+            geoip_cache_store(mset, ipver, ip, len, NULL, 0);
         return 0;
+    }
 
     /* 权威来源只在挂了多个源时才有信息量，单源时省略，省体积。
      * 但 qqwry 的字段拆分必须看真实格式，不能因为 src 被省略就不拆。 */
@@ -1657,5 +1749,7 @@ int geoip_fill_fields(const struct geoip_set *set, int ipver,
     /* IANA 那几段（局域网、多播、保留）没有网络归属可言。 */
     if (strncmp(out->country, "IANA", 4) == 0)
         out->isp[0] = '\0';
+    if (use_cache)
+        geoip_cache_store(mset, ipver, ip, len, out, 1);
     return 1;
 }
