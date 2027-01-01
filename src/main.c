@@ -11843,7 +11843,8 @@ int main(int argc, char **argv)
      * 手敲这些子命令时直接拒绝，而不是让它读一份永远不会生效的配置。 */
     if (!strcmp(argv[1], "policy") || !strcmp(argv[1], "sched") ||
         !strcmp(argv[1], "channel") || !strcmp(argv[1], "rate") ||
-        !strcmp(argv[1], "object") || !strcmp(argv[1], "trafficlog")) {
+        !strcmp(argv[1], "object") || !strcmp(argv[1], "trafficlog") ||
+        !strcmp(argv[1], "flow")) {
         fprintf(stdout, "appdpi-lite 不包含限速与阻断功能\n");
         return 1;
     }

@@ -593,7 +593,7 @@ return view.extend({
 		const rows = (doc.traffic_live_flows || []).filter(function(f) {
 			return rowMatches(this, f);
 		}, this).map(function(f) {
-			return [
+			const cols = [
 				cell(aui.trafficPeerCell(doc, f.peer)),
 				aui.num(PROTO[f.proto] ? E('a', {
 					'href': 'javascript:void(0)',
@@ -611,20 +611,26 @@ return view.extend({
 				cell(f.loc || '-'),
 				aui.num(aui.fmtBytes(f.in_bytes), f.in_bytes),
 				aui.num(aui.fmtBytes(f.out_bytes), f.out_bytes),
-				aui.num(aui.fmtDuration(f.dur_ms), f.dur_ms),
+				aui.num(aui.fmtDuration(f.dur_ms), f.dur_ms)
+			];
+			/* 动作列只在完整版存在：表头在 544-545 行同样按 !lite 决定
+			 * 是否追加。Lite 版少一列，数据行也必须少一列，否则整张表
+			 * 从行动作开始错位到别的列。 */
+			if (!lite) {
 				/* 表里这一列窄，用「断开」两个字。不能直接复用 Disconnect 的
 				 * 译法：base 词库里它译成「断开连接」，四个字在 60px 宽的按钮里
 				 * 会被裁掉一半，页面上看到的是「断开」加一截溢出的痕迹 */
 				/* 只有 TCP/UDP 有 conntrack 会话可删；ICMP 这类流原来也挂
 				 * 着「断开」，点了什么都不会发生，看着像按钮坏了。这类行给
 				 * 一个 "-"，表格列数不变。 */
-				cell((f.proto === 6 || f.proto === 17)
+				cols.push(cell((f.proto === 6 || f.proto === 17)
 					? E('button', {
 						'class': 'cbi-button cbi-button-negative',
 						'click': function () { dropFlow(self.ip, f); }
 					}, [ _('Drop connection') ])
-					: '-')
-			];
+					: '-'));
+			}
+			return cols;
 		});
 
 		aui.fillTable(tbl, rows, E('em', {}, [ _('No connections') ]));
@@ -1090,15 +1096,19 @@ return view.extend({
 		 * 进到单个 IP 的详情后整张样式表都没加载——磁贴按内容宽窄不齐、
 		 * 返回链接是一行纯文字、表格的 nowrap 与内边距全丢。真机上截图
 		 * 才发现，DOM 桩看不出"少了样式表"这件事。 */
-		return aui.page([
+		const page = [
 			aui.styleLink(),
 			E('div', { 'class': 'cbi-section' }, [
 				aui.head(_('IP Details') + ' ' + (this.ip || this.mac || ''), ctl.el),
 				backLink()
 			]),
-			root,
-			this.policySection(data)
-		]);
+			root
+		];
+		/* Lite 版没有策略与通道页，不能渲染这一段入口：下面的「新建规则」
+		 * 与策略链接在 lite 包里都是 404。 */
+		if (!isLiteDoc(first))
+			page.push(this.policySection(data));
+		return aui.page(page);
 	},
 
 	handleSaveApply: null,
