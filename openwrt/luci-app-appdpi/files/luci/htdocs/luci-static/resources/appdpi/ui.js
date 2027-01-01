@@ -655,12 +655,6 @@ function csvFilename(label) {
 function factTable(doc, label, headers, list, cells, limit) {
 	const total = list.length;
 	const shown = list.slice(0, limit);
-	const out = [ E('h4', {}, [ label ]) ];
-	if (total > shown.length) {
-		out.push(E('p', { 'class': 'cbi-section-descr' }, [
-			_('Showing the newest') + ' ' + String(shown.length) + ' / ' + String(total) + ' ' + _('rows')
-		]));
-	}
 	/* 每个单元格必须自己变成 <td>，直接把字符串数组塞进 <tr> 会让浏览器
 	 * 把整行文字挤进第一列。已经由 num() 等做成 <td> 的单元格原样保留：
 	 * 再包一层会丢掉 dataset.sort 与 appdpi-num 类，排序又退回按显示文本比较。 */
@@ -673,8 +667,7 @@ function factTable(doc, label, headers, list, cells, limit) {
 	});
 	/* 没有数据时保持原来的说明行：搜索与导出都没有对象，不挂工具栏。 */
 	if (!rows.length) {
-		out.push(E('p', {}, [ _('No data') ]));
-		return out;
+		return [ E('h4', {}, [ label ]), E('p', {}, [ _('No data') ]) ];
 	}
 
 	/* miniTable 那层包装拆开写：过滤与导出的按钮要能拿到实时表格与当前
@@ -695,9 +688,8 @@ function factTable(doc, label, headers, list, cells, limit) {
 	 * 用的是传入的 visible，因此不会把过滤结果冲掉。 */
 	const filterIn = E('input', {
 		'type': 'search',
-		'class': 'cbi-input-text',
+		'class': 'cbi-input-text appdpi-fact-filter',
 		'placeholder': _('Filter...'),
-		'style': 'width:14em; margin-right:.4em',
 		'input': function() {
 			const q = String(filterIn.value || '').trim().toLowerCase();
 			visible = q ? rows.filter(function(r) {
@@ -712,12 +704,11 @@ function factTable(doc, label, headers, list, cells, limit) {
 		}
 	});
 	const toolbar = E('div', {
-		'class': 'right',
-		'style': 'margin:.3em 0'
+		'class': 'right appdpi-fact-toolbar'
 	}, [
 		filterIn,
 		E('button', {
-			'class': 'btn',
+			'class': 'btn appdpi-fact-csv',
 			'click': function() {
 				/* 导出当前过滤结果，按表头当前排序状态排列且跨分页取全量，
 				 * 与用户看到的表格（只是分成多页）保持一致。 */
@@ -730,7 +721,17 @@ function factTable(doc, label, headers, list, cells, limit) {
 			}
 		}, [ _('Export CSV') ])
 	]);
-	out.push(toolbar);
+	const out = [
+		E('div', { 'class': 'appdpi-fact-head' }, [
+			E('h4', {}, [ label ]),
+			toolbar
+		])
+	];
+	if (total > shown.length) {
+		out.push(E('p', { 'class': 'cbi-section-descr' }, [
+			_('Showing the newest') + ' ' + String(shown.length) + ' / ' + String(total) + ' ' + _('rows')
+		]));
+	}
 	out.push(scrollX(table));
 	return out;
 }
