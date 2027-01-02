@@ -681,6 +681,27 @@ html[data-darkmode="true"] .appdpi-page .appdpi-btn-view {
 	padding-block: .5em;
 }
 
+/* 带筛选框的标签栏：按钮组在左、筛选框靠右。按钮之间的间距由按钮组的
+ * gap 统一给出，按钮自己不再写 margin-right；窄屏下筛选框落到下一行并
+ * 占满宽度（见下方媒体查询）。 */
+.appdpi-page .appdpi-tabs-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: .5em;
+}
+
+.appdpi-page .appdpi-tabs-btns {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: .5em;
+}
+
+.appdpi-page .appdpi-tabs-bar .appdpi-search {
+	margin-left: auto;
+}
+
 .appdpi-page .appdpi-trend-cards {
 	margin-top: 1.2em;
 	margin-bottom: 1.6em;
@@ -750,6 +771,13 @@ html[data-darkmode="true"] .appdpi-page .appdpi-btn-view {
 		 * .9em 并居中，与输入框的圆角留出余量。 */
 		font-size: .9em;
 		text-align: center;
+	}
+	/* 标签栏里的筛选框单独占一行：按钮组后面换行并撑满宽度，与下方表格
+	 * 左右边缘齐平；桌面的 margin-left:auto 在这里不再需要。 */
+	.appdpi-page .appdpi-tabs-bar .appdpi-search {
+		margin-left: 0;
+		flex: 1 0 100%;
+		width: 100%;
 	}
 	/* 输入文字本身仍靠左：居中只针对占位提示，真输入内容居中会让人
 	 * 找不到光标在哪。 */
