@@ -38,26 +38,22 @@ const PROTO = { 1: 'ICMP', 6: 'TCP', 17: 'UDP', 47: 'GRE', 50: 'ESP', 58: 'ICMPv
 
 /* 搜索框的占位提示跟着当前标签与已装库变：同一页七张表能筛的列不同，
  * 固定写一句「筛选」会让人不知道这里认哪些字段。 */
-function placeholderFor(tab, showGeo, showCdn) {
+function placeholderFor(tab) {
 	switch (tab) {
 	case 'apps':
-		return _('Filter by application name');
+		return _('Filter in Application Details');
 	case 'domains':
-		return showCdn ? _('Filter by domain, CDN or application')
-			: _('Filter by domain or application');
+		return _('Filter in Domain Details');
 	case 'peers':
-		return showGeo ? _('Filter by peer IP or location')
-			: _('Filter by peer IP');
+		return _('Filter in Peer Details');
 	case 'regions':
-		return _('Filter by region');
+		return _('Filter in Region Details');
 	case 'isps':
-		return _('Filter by ownership');
+		return _('Filter in Ownership Details');
 	case 'ports':
-		return _('Filter by port number');
+		return _('Filter in Port Details');
 	case 'flows':
-		return showCdn
-			? _('Filter by client, hostname, peer, port, app, domain or CDN')
-			: _('Filter by client, hostname, peer, port, app or domain');
+		return _('Filter in Connection Details');
 	}
 	return '';
 }
@@ -160,7 +156,7 @@ return view.extend({
 				}
 				catch (e) { /* 老浏览器不支持就只影响返回定位 */ }
 			}
-			search.placeholder = placeholderFor(cur, showGeo, showCdn);
+			search.placeholder = placeholderFor(cur);
 			tabBtns.forEach(function(b, k) {
 				const t = TABS[k];
 				const visible = !tabHidden(t[0]);
@@ -334,7 +330,17 @@ return view.extend({
 				tbl.appendChild(E('tr', { 'class': 'tr table-titles' }, heads));
 				const list = aui.trafficPeerItems(doc).slice(0, totalCap)
 					.filter(function(p) {
-						const parts = [ p.peer ];
+						const d = aui.findDevice(doc, p.dev);
+						const parts = [
+							p.peer,
+							p.dev,
+							d ? aui.devAlias(d) : '',
+							aui.getAlias('', p.dev),
+							d ? aui.devRawHost(d) : '',
+							aui.dhcpHostByIp(doc, p.dev),
+							names[p.app_id],
+							p.url_name
+						];
 						if (showGeo)
 							parts.push(p.loc, p.cc, p.cp, p.isp);
 						return match(parts);
@@ -565,7 +571,7 @@ return view.extend({
 		const search = E('input', {
 			'type': 'text',
 			'class': 'cbi-input-text appdpi-search',
-			'placeholder': placeholderFor(cur, aui.geoLoaded(doc), aui.cdnLoaded(doc)),
+			'placeholder': placeholderFor(cur),
 			'input': function(ev) {
 				keyword = ev.target.value.trim();
 				draw();
