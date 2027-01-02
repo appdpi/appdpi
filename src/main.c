@@ -1455,6 +1455,7 @@ struct app_row {
     uint16_t app_id;
     uint32_t flows;    /* 结算过的流数（累计） */
     uint32_t conns;    /* 当前活跃连接数（实时） */
+    uint32_t dom_count; /* 关联的不同域名累计总数 */
     uint64_t bytes, in_bytes, out_bytes, pkts;
     int64_t last_seen;
 };
@@ -1466,6 +1467,7 @@ static void collect_app(const struct app_stat *a, void *arg)
     g_approws[*n].app_id = a->app_id;
     g_approws[*n].flows = a->flows;
     g_approws[*n].conns = a->live;
+    g_approws[*n].dom_count = a->dom_count;
     g_approws[*n].bytes = a->bytes;
     g_approws[*n].in_bytes = a->in_bytes;
     g_approws[*n].out_bytes = a->out_bytes;
@@ -1488,7 +1490,6 @@ static int cmp_app_last(const void *a, const void *b)
 
 struct app_count_ctx {
     uint32_t *devs;
-    uint32_t *doms;
 };
 
 static void count_dev_app_cb(const struct dev_app_stat *a, void *arg)
@@ -1496,13 +1497,6 @@ static void count_dev_app_cb(const struct dev_app_stat *a, void *arg)
     struct app_count_ctx *c = arg;
     if (a && a->app_id)
         c->devs[a->app_id]++;
-}
-
-static void count_dom_app_cb(const struct domain_stat *d, void *arg)
-{
-    struct app_count_ctx *c = arg;
-    if (d && d->app_id)
-        c->doms[d->app_id]++;
 }
 
 /* 单 IP 视图的应用分布来自 dev_app 表；全局视图仍走 app_stat。
@@ -4255,15 +4249,12 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
         if (g_approws && n_approws) {
             struct app_row *sorted = malloc(n_approws * sizeof(*sorted));
             uint32_t *devc = calloc(65536u, sizeof(*devc));
-            uint32_t *domc = calloc(65536u, sizeof(*domc));
             if (sorted) {
                 memcpy(sorted, g_approws, n_approws * sizeof(*sorted));
                 qsort(sorted, n_approws, sizeof(*sorted), cmp_app_last);
-                struct app_count_ctx cc = { devc, domc };
+                struct app_count_ctx cc = { devc };
                 if (devc)
                     stats_foreach_dev_app(st, count_dev_app_cb, &cc);
-                if (domc)
-                    stats_foreach_domain(st, count_dom_app_cb, &cc);
                 opt->tc_apps = n_approws;
                 sec_open(f, "traffic_apps", doc, first);
                 uint32_t lim = (uint32_t)g_total_max < n_approws
@@ -4288,13 +4279,12 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                             (long long)(sorted[i].last_seen / 1000));
                     fprintf(f, ",\"devs\":%u,\"domains\":%u}",
                             devc ? devc[sorted[i].app_id] : 0,
-                            domc ? domc[sorted[i].app_id] : 0);
+                            sorted[i].dom_count);
                 }
                 sec_close(f, n_approws, doc);
                 free(sorted);
             }
             free(devc);
-            free(domc);
         }
         free(g_approws);
         g_approws = NULL;
